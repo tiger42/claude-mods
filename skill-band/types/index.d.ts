@@ -30,6 +30,10 @@ declare module 'claude-code' {
       turn: number
       // Running, and ended ones until the person's next prompt, in the order they started
       runs: SkillRun[]
+      // Whether the row is drawn, as the plugin's setting has it
+      isShown: boolean
+      // Whether a turn of the main loop runs: a skill loaded meanwhile belongs to it
+      isWorking: boolean
     }
   }
 }

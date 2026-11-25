@@ -7,6 +7,10 @@ const HOUR = 3_600_000
 const SVG_SURFACES = ['desktop', 'vscode'] as const
 const SURFACES = ['terminal', ...SVG_SURFACES] as const
 
+const START = { cwd: '/tmp', surface: 'terminal', isInteractive: true } as const
+// A command the person typed
+const TYPED = { origin: { kind: 'composer' as const }, presentation: { isFullscreen: false, columns: 120 } }
+
 const BAND = {
   hasSurvey: false,
   isCollapsed: false,
@@ -23,16 +27,26 @@ const LIMITS = [
   { kind: 'five_hour', percentUsed: 60, resetsAt: new Date(NOW + 4 * HOUR).toISOString() },
 ]
 
-// What the engine answers beneath the plugin: the session events, and the row of its own (`below` stands for what a hook
-// beneath draws there, as another plugin's band on engines that ask one chain for the whole band)
+// What the engine answers beneath the plugin: the session events, the command, the settings it records, and the row of
+// its own (`below` stands for what a hook beneath draws there, as another plugin's band on engines that ask one chain
+// for the whole band)
 function beneath(on: On, below?: string) {
+  const settings: { key: string; value: unknown }[] = []
   on('session.start', (_$, e) => ({ cwd: e.cwd }))
+  on('command.register', (_$, e) => ({ value: { command: e.name } }))
+  on('config.set', (_$, e) => {
+    settings.push({ key: e.key, value: e.value })
+
+    return { value: e.value }
+  })
   on('session.measure', (_$, e) => ({ changed: e.changed }))
   on('ui.render', { component: 'AbovePrompt' }, ($, e) => {
     const { Box, Text } = $.ui.resolve(e)
 
     return below === undefined ? <Box /> : <Box><Text>{below}</Text></Box>
   })
+
+  return settings
 }
 
 test('draws both windows with countdown and forecast after a measurement', async ($, on) => {
@@ -219,6 +233,38 @@ test('a light runs along the bars while a turn runs and stops when it ends', asy
   }
 })
 
+test('two turns starting at once start one light', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  beneath(on)
+  mock.store(on)
+  on('turn.start', (_$, e) => ({ turnId: e.turnId }))
+  on('turn.complete', (_$, e) => ({ text: e.answer }))
+  const blits: string[] = []
+  on('ui.blit', (_$, e) => {
+    blits.push(e.key)
+
+    return { value: {} }
+  })
+
+  await $.session.start({ cwd: '/tmp', surface: 'terminal', isInteractive: true })
+  await $.session.measure({ context: { window: 200_000 }, rateLimits: LIMITS, changed: ['rateLimits'] })
+  await $.ui.mount({ plugin: 'usage-band', surface: 'terminal', component: 'AbovePrompt', props: BAND })
+
+  await Promise.all([$.turn.start({ text: 'hi', turnId: 't1' }), $.turn.start({ text: '', turnId: 't2' })])
+  await clock.advance(400)
+  // One frame each 80 ms
+  expect(blits.filter(key => key === 'bar-five_hour')).toHaveLength(5)
+
+  await Promise.all(
+    ['t1', 't2'].map(turnId =>
+      $.turn.complete({ answer: '', durationMs: 400, isAborted: false, turnId, reason: 'answer' }),
+    ),
+  )
+  const count = blits.length
+  await clock.advance(400)
+  expect(blits).toHaveLength(count)
+})
+
 for (const surface of SVG_SURFACES) {
   test(`the SVG bars on ${surface} have no Raster for the light to paint`, async ($, on) => {
     const clock = mock.clock(on, { now: NOW })
@@ -241,3 +287,48 @@ for (const surface of SVG_SURFACES) {
     expect(blits).toHaveLength(0)
   })
 }
+
+const HIDDEN = { options: { isShown: false } }
+
+test('with the setting off the bars are hidden, and the readings still come in', HIDDEN, async ($, on) => {
+  mock.clock(on, { now: NOW })
+  const settings = beneath(on)
+  mock.store(on)
+  await $.session.start(START)
+  await $.session.measure({ context: { window: 200_000 }, rateLimits: LIMITS, changed: ['rateLimits'] })
+
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ plugin: 'usage-band', surface, component: 'AbovePrompt', props: BAND })
+    expect(await ui.find({ text: /5-hour/ })).toBeUndefined()
+    await ui.unmount()
+  }
+
+  const shown = await $.command.run({ ...TYPED, command: 'usage-band', args: 'on' })
+  expect(shown.text).toBe('Usage band shown.')
+  expect(settings).toEqual([{ key: 'usage-band.isShown', value: true }])
+  const ui = await $.ui.mount({ plugin: 'usage-band', surface: 'terminal', component: 'AbovePrompt', props: BAND })
+  expect(await ui.find({ text: /^ *60%$/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('/usage-band alone switches the bars, and any other word changes nothing', async ($, on) => {
+  mock.clock(on, { now: NOW })
+  const settings = beneath(on)
+  mock.store(on)
+  await $.session.start(START)
+  await $.session.measure({ context: { window: 200_000 }, rateLimits: LIMITS, changed: ['rateLimits'] })
+
+  const hidden = await $.command.run({ ...TYPED, command: 'usage-band', args: '' })
+  expect(hidden.text).toBe('Usage band hidden in every session; /usage-band on shows it again.')
+  const bars = await $.ui.mount({ plugin: 'usage-band', surface: 'desktop', component: 'AbovePrompt', props: BAND })
+  expect(await bars.find({ type: 'Svg' })).toBeUndefined()
+  await bars.unmount()
+
+  await $.command.run({ ...TYPED, command: 'usage-band', args: '' })
+  await $.command.run({ ...TYPED, command: 'usage-band', args: ' OFF ' })
+  expect(settings.map(setting => setting.value)).toEqual([false, true, false])
+
+  const unknown = await $.command.run({ ...TYPED, command: 'usage-band', args: 'maybe' })
+  expect(unknown.text).toBe('Use /usage-band on, /usage-band off, or /usage-band alone to switch.')
+  expect(settings).toHaveLength(3)
+})

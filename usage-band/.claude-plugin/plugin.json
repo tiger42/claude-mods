@@ -1,10 +1,18 @@
 {
   "name": "usage-band",
-  "version": "0.2.3",
+  "version": "0.3.0",
   "description": "Colorful usage band above the prompt: 5-hour and weekly limits with gradient bars, reset countdown and forecast",
   "author": { "name": "tiger42", "email": "tiger42@codefoo.org" },
   "homepage": "https://github.com/tiger42/claude-mods",
   "repository": "https://github.com/tiger42/claude-mods",
   "license": "MIT",
-  "types": "./types/index.d.ts"
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "isShown": {
+      "type": "boolean",
+      "title": "Show the usage band",
+      "description": "Off hides the bars above the prompt in every session; the readings still come in, so turning it back on shows them at once. /usage-band switches it too.",
+      "default": true
+    }
+  }
 }

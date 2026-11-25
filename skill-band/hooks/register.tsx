@@ -1,5 +1,6 @@
 import { atom, read, update } from 'claude-code'
 import type {
+  CommandRunResult,
   EngineInterface,
   PromptSubmitInput,
   Register,
@@ -16,6 +17,10 @@ const skills = atom({ plugin: 'skill-band', key: 'skills' } as const, [])
 const turn = atom({ plugin: 'skill-band', key: 'turn' } as const, 0)
 // The forking skills the main conversation started, each in an agent of its own
 const runs = atom({ plugin: 'skill-band', key: 'runs' } as const, [])
+// Whether the row is drawn: the plugin's setting, which /skill-band switches
+const isShown = atom({ plugin: 'skill-band', key: 'isShown' } as const, true)
+// Whether a turn of the main loop runs, kept where a reload of the module leaves it
+const working = atom({ plugin: 'skill-band', key: 'isWorking' } as const, false)
 
 // What every session learns about a skill, kept across sessions: a resumed conversation names its skills only
 const STORE_KEY = 'info'
@@ -104,7 +109,10 @@ type Call = { name: string; info: SkillInfo | null; run: string | null }
 // loose one (typed) with the time it came
 type Candidate = { info: SkillInfo; call: Call } | { info: SkillInfo; call?: undefined; at: number }
 
-export const register: Register = on => {
+// What the cache keeps of a skill: what it is, and whether it ran in an agent of its own
+type Cached = SkillInfo & { isFork?: true }
+
+export const register: Register = (on, options) => {
   const calls = new Set<Call>()
   // The skills a subagent's Skill calls are expanding
   const subagentCalls: string[] = []
@@ -115,9 +123,9 @@ export const register: Register = on => {
   // theirs. And when the latest spawn answered: the skills preloaded into its agent are expanded right after
   let spawning = 0
   let spawnedAt = Number.NEGATIVE_INFINITY
-  // A skill typed as /name, waiting for its expansion
-  let typed: string | null = null
-  let isWorking = false
+  // The commands typed as /name, waiting for their expansion in the order they came: one typed over a running turn
+  // expands once that turn has ended
+  const typed: { name: string }[] = []
   // The writes of the skill cache, one after another
   let saving: Promise<unknown> = Promise.resolve()
   // Per surface, whether another mod's row stands above this one in the band
@@ -142,13 +150,16 @@ export const register: Register = on => {
   }
 
   on('prompt.submit', async ($, e, next) => {
-    // Only a skill's command expands, right after its submission. What arrives unasked in between (a task's
-    // notification) leaves a typed name waiting
+    // Only a skill's command expands, once it runs: at once in an idle session, else after the running turn. A
+    // prompt the person submits while idle comes after every earlier one has run, so a name still waiting was no
+    // skill's. What arrives unasked (a task's notification) leaves the names waiting
     const isPersons = isPersonsPrompt(e)
-    if (e.command !== undefined) {
-      typed = e.command.name
-    } else if (isPersons) {
-      typed = null
+    if (isPersons && e.turnId === undefined) {
+      typed.length = 0
+    }
+    const mine = e.command === undefined ? undefined : { name: e.command.name }
+    if (mine !== undefined) {
+      typed.push(mine)
     }
 
     if (isPersons) {
@@ -160,14 +171,21 @@ export const register: Register = on => {
       }
     }
 
-    return next(e)
+    const result = await next(e)
+    // A submission refused on its way expands nothing: its name waits no longer
+    const index = mine === undefined ? -1 : typed.indexOf(mine)
+    if (result.drop !== undefined && index >= 0) {
+      typed.splice(index, 1)
+    }
+
+    return result
   })
 
   on('turn.start', async ($, e, next) => {
     try {
       if (e.agentId === undefined) {
-        isWorking = true
         dropLoose()
+        await update($, working, () => true).catch(() => undefined)
         await update($, turn, n => n + 1)
       } else if (!agents.has(e.agentId)) {
         agents.add(e.agentId)
@@ -184,6 +202,9 @@ export const register: Register = on => {
           }
           if (found !== undefined && (found.call !== undefined || (await $.clock.now()) - found.at <= CLAIM_MS)) {
             await start($, found.info, e.agentId, 'running', id)
+            if (found.call === undefined) {
+              saving = saving.then(() => remember($, found.info, true)).catch(() => undefined)
+            }
           }
         }
       }
@@ -196,7 +217,7 @@ export const register: Register = on => {
 
   on('turn.complete', async ($, e, next) => {
     if (e.agentId === undefined) {
-      isWorking = false
+      await update($, working, () => false).catch(() => undefined)
     } else {
       await end($, e.agentId, outcome(e), false).catch(() => undefined)
     }
@@ -229,16 +250,20 @@ export const register: Register = on => {
   on('skill.prompt', async ($, e, next) => {
     const result = await next(e)
     const info = describe(e)
-    saving = saving.then(() => remember($, info)).catch(() => undefined)
-    await saving
-    const call = [...calls].find(c => c.info === null && isSame(c.name, e.skill))
 
     // A skill's file says whether it forks. A built-in has no file and comes with empty frontmatter: whether an
     // agent of its own starts tells
     const declared = e.frontmatter.context
     const mayFork = declared === 'fork' || (declared === undefined && e.path === undefined)
+    // What this expansion tells of whether the skill forks; nothing for a built-in, until its run or a typed load
+    let isFork = declared === 'fork' ? true : mayFork ? undefined : false
+    let isLoaded = false
 
     try {
+      const now = await $.clock.now()
+      // From here until the expansion is placed nothing waits, so two at once each find their own call or name
+      const call = [...calls].find(c => c.info === null && isSame(c.name, e.skill))
+      const index = typed.findIndex(t => isSame(t.name, e.skill))
       if (call !== undefined) {
         call.info = info
         if (mayFork) {
@@ -246,19 +271,26 @@ export const register: Register = on => {
         }
       } else if (subagentCalls.some(name => isSame(name, e.skill))) {
         // A subagent's: its text never reaches the main conversation
-      } else if (declared !== 'fork' && typed !== null && isSame(typed, e.skill)) {
-        typed = null
-        await add($, info, isWorking)
+      } else if (spawning > 0 || now - spawnedAt <= PRELOAD_MS) {
+        // While a subagent is spawned, or right after, it is that subagent's preload, even of a name typed and
+        // waiting
+      } else if (declared !== 'fork' && index >= 0) {
+        // A forking skill's command raises no prompt.submit: a typed one that expands is loaded inline
+        typed.splice(index, 1)
+        isFork = false
+        isLoaded = true
       } else if (mayFork) {
-        // A forking skill typed as /name raises no prompt.submit. While a subagent is spawned, or right after, it is
-        // that subagent's preload
-        const now = await $.clock.now()
-        if (spawning === 0 && now - spawnedAt > PRELOAD_MS) {
-          candidates.push({ info, at: now })
-        }
+        // A forking skill typed as /name: its agent tells
+        candidates.push({ info, at: now })
       }
     } catch {
       // The band misses this skill
+    }
+
+    saving = saving.then(() => remember($, info, isFork)).catch(() => undefined)
+    await saving
+    if (isLoaded) {
+      await add($, info).catch(() => undefined)
     }
 
     return result
@@ -294,19 +326,28 @@ export const register: Register = on => {
         // The result names the run's agent: in the background it has just started, else it has ended
         const { agentId } = ran.result
         const isBackground = ran.result.background === true
+        const isFailed = ran.result.success === false
         agents.add(agentId)
+        const info = call.info ?? (await lookup($, ran.result.commandName || e.skill))
+        if (info.source !== 'unknown') {
+          saving = saving.then(() => remember($, info, true)).catch(() => undefined)
+        }
         if (call.run !== null) {
-          await settle($, call.run, agentId, isBackground)
+          await settle($, call.run, agentId, isBackground, isFailed)
         } else {
-          const info = call.info ?? (await lookup($, ran.result.commandName || e.skill))
-          await start($, info, agentId, isBackground ? 'running' : 'done', newRunId())
+          const state = isFailed ? 'failed' : isBackground ? 'running' : 'done'
+          await start($, info, agentId, state, newRunId())
         }
       } else if (isOk && ran.result.success) {
         // Loaded inline: an agent that started meanwhile was another's
         if (call.run !== null) {
           await discard($, call.run)
         }
-        await add($, call.info ?? (await lookup($, ran.result.commandName || e.skill)), isWorking)
+        const info = call.info ?? (await lookup($, ran.result.commandName || e.skill))
+        if (info.source !== 'unknown') {
+          saving = saving.then(() => remember($, info, false)).catch(() => undefined)
+        }
+        await add($, info)
       } else if (call.run !== null) {
         await fail($, call.run)
       }
@@ -320,7 +361,7 @@ export const register: Register = on => {
   on('classic.SessionStart', async ($, e, next) => {
     try {
       if (e.source === 'clear' || e.source === 'resume') {
-        typed = null
+        typed.length = 0
         candidates.length = 0
         await update($, runs, () => [])
       }
@@ -339,10 +380,28 @@ export const register: Register = on => {
     return next(e)
   })
 
+  on('session.start', async ($, e, next) => {
+    // A change of the setting reloads the module, and each load starts here
+    await update($, isShown, () => options.isShown !== false)
+    // Without the command the setting is still in /config. It waits for a turn to end: the setting's change reloads
+    // the module
+    await $.command
+      .register({
+        name: 'skill-band',
+        description: 'Show or hide the skill band (on, off, or nothing to switch)',
+        argumentHint: 'on|off',
+      })
+      .catch(() => undefined)
+
+    return next(e)
+  })
+
+  on('command.run', { command: 'skill-band' }, ($, e) => setShown($, e.args))
+
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const loaded = await read($, skills)
     const started = await read($, runs)
-    if (e.props.hasSurvey || (loaded.length === 0 && started.length === 0)) {
+    if (e.props.hasSurvey || !(await read($, isShown)) || (loaded.length === 0 && started.length === 0)) {
       return next(e)
     }
 
@@ -434,6 +493,36 @@ export const register: Register = on => {
   })
 }
 
+// /skill-band on or off, or alone to switch. The choice lives in the plugin's settings, where /config shows it too,
+// and holds in every session
+async function setShown($: EngineInterface, args: string): Promise<CommandRunResult> {
+  const word = args.trim().toLowerCase()
+  if (word !== '' && word !== 'on' && word !== 'off') {
+    return { text: 'Use /skill-band on, /skill-band off, or /skill-band alone to switch.', isTextDisplayOnly: true }
+  }
+
+  const asked = word === '' ? !(await read($, isShown)) : word === 'on'
+  let value: boolean
+  try {
+    // Another plugin's hook may write another value than the one asked for
+    const set = await $.config.set({ key: 'skill-band.isShown', value: asked })
+    if (set.deny !== undefined) {
+      return { text: `Could not change the setting: ${set.deny}`, isTextDisplayOnly: true }
+    }
+    value = set.value !== false
+  } catch (error: unknown) {
+    const reason = error instanceof Error ? error.message : String(error)
+
+    return { text: `Could not change the setting: ${reason}`, isTextDisplayOnly: true }
+  }
+  await update($, isShown, () => value)
+
+  return {
+    text: value ? 'Skill band shown.' : 'Skill band hidden in every session; /skill-band on shows it again.',
+    isTextDisplayOnly: true,
+  }
+}
+
 // The person's own prompt: typed in Claude Code, sent through Remote Control or by an SDK host such as an editor's
 // extension, or unstamped and not hidden
 function isPersonsPrompt(e: PromptSubmitInput): boolean {
@@ -442,9 +531,9 @@ function isPersonsPrompt(e: PromptSubmitInput): boolean {
 }
 
 // A skill loaded while no turn runs belongs to the turn about to start
-async function add($: EngineInterface, info: SkillInfo, isWorking: boolean) {
+async function add($: EngineInterface, info: SkillInfo) {
   const latest = await read($, turn)
-  const at = isWorking ? latest : latest + 1
+  const at = (await read($, working)) ? latest : latest + 1
   // By the full name: a personal docx is another skill than a plugin's
   await update($, skills, list => {
     const index = list.findIndex(entry => entry.name === info.name)
@@ -464,8 +553,9 @@ async function start($: EngineInterface, info: SkillInfo, agentId: string, state
   await update($, runs, list => [...list, { ...info, id, agentId, state }])
 }
 
-// What the Skill call answered outweighs the guess by order: the run goes on in that agent, or has ended
-async function settle($: EngineInterface, id: string, agentId: string, isBackground: boolean) {
+// What the Skill call answered outweighs the guess by order: the run goes on in that agent, or has ended, failed
+// when the call says the skill did not complete
+async function settle($: EngineInterface, id: string, agentId: string, isBackground: boolean, isFailed: boolean) {
   await update($, runs, list =>
     list.map(run => {
       if (run.id !== id) {
@@ -473,6 +563,9 @@ async function settle($: EngineInterface, id: string, agentId: string, isBackgro
       }
 
       const isSameAgent = run.agentId === agentId
+      if (isFailed) {
+        return { ...run, agentId, state: isSameAgent && run.state === 'stopped' ? run.state : 'failed' }
+      }
       if (isBackground) {
         return { ...run, agentId, state: isSameAgent ? run.state : 'running' }
       }
@@ -545,21 +638,22 @@ function describe(e: SkillPromptInput): SkillInfo {
   }
 }
 
-async function cache($: EngineInterface): Promise<Record<string, SkillInfo>> {
+async function cache($: EngineInterface): Promise<Record<string, Cached>> {
   const stored = await $.store.get(STORE_KEY)
   if (typeof stored !== 'object' || stored === null || Array.isArray(stored)) {
     return {}
   }
 
-  const out: Record<string, SkillInfo> = {}
+  const out: Record<string, Cached> = {}
   for (const [name, value] of Object.entries(stored as Record<string, unknown>)) {
-    const info = value as Partial<SkillInfo> | null
+    const info = value as Partial<Cached> | null
     if (typeof info?.source === 'string') {
       out[name] = {
         name,
         source: info.source,
         ...(typeof info.pluginName === 'string' ? { pluginName: info.pluginName } : {}),
         ...(typeof info.description === 'string' ? { description: info.description } : {}),
+        ...(info.isFork === true ? { isFork: true } : {}),
       }
     }
   }
@@ -567,19 +661,23 @@ async function cache($: EngineInterface): Promise<Record<string, SkillInfo>> {
   return out
 }
 
-async function remember($: EngineInterface, info: SkillInfo) {
+// Learns what a skill is, and whether it forks: told, or as the cache knew it
+async function remember($: EngineInterface, skill: SkillInfo, isFork?: boolean) {
   const known = await cache($)
-  delete known[info.name]
+  const wasFork = known[skill.name]?.isFork === true
+  delete known[skill.name]
+  const entry: Cached = (isFork ?? wasFork) ? { ...info(skill), isFork: true } : info(skill)
   // The newest last, so the oldest go first once the cache is full
-  const kept = [...Object.entries(known), [info.name, info] as const].slice(-STORE_MAX)
+  const kept = [...Object.entries(known), [skill.name, entry] as const].slice(-STORE_MAX)
   await $.store.set(STORE_KEY, Object.fromEntries(kept))
 }
 
 // The cache holds what every project's sessions learned, so only the exact name tells
 async function lookup($: EngineInterface, name: string): Promise<SkillInfo> {
   const bare = name.replace(/^\//, '')
+  const cached = (await cache($))[bare]
 
-  return (await cache($))[bare] ?? { name: bare, source: 'unknown' }
+  return cached === undefined ? { name: bare, source: 'unknown' } : info(cached)
 }
 
 // The skills a resumed conversation loaded, from its messages: the Skill calls of the main loop and the typed /names
@@ -604,9 +702,11 @@ async function rebuild($: EngineInterface): Promise<SkillEntry[]> {
   // skill. A skill the listing no longer has is what the cache knows by its exact name
   const resolve = (name: string): SkillInfo | null => {
     const bare = name.replace(/^\//, '')
-    const listing = listed.get(bare) ?? [...listed.values()].find(info => isSame(info.name, bare))
+    const listing = listed.get(bare) ?? [...listed.values()].find(skill => isSame(skill.name, bare))
     if (listing === undefined) {
-      return known[bare] ?? null
+      const cached = known[bare]
+
+      return cached === undefined ? null : info(cached)
     }
 
     const learned = known[listing.name]
@@ -628,11 +728,16 @@ async function rebuild($: EngineInterface): Promise<SkillEntry[]> {
     }
   }
 
-  // A Skill call's own command row, where the transcript keeps one, is not a second load
+  // A Skill call's own command row, where the transcript keeps one, is not a second load. One response may come as
+  // several rows, one per tool call: their calls are collected together
   let called: string[] = []
+  let isAfterAssistant = false
   for (const message of messages) {
     if (message.role === 'assistant') {
-      called = []
+      if (!isAfterAssistant) {
+        called = []
+      }
+      isAfterAssistant = true
       for (const use of message.toolUses) {
         if (use.tool !== 'Skill' || use.isError === true) {
           continue
@@ -652,6 +757,7 @@ async function rebuild($: EngineInterface): Promise<SkillEntry[]> {
       }
       continue
     }
+    isAfterAssistant = false
 
     // A command's own row opens with its tags; the same tags pasted or quoted in a message (a task's report) are none
     const match = /^\s*<command-(?:name|message)>/.test(message.text)
@@ -668,9 +774,9 @@ async function rebuild($: EngineInterface): Promise<SkillEntry[]> {
       continue
     }
 
-    const info = resolve(name)
-    if (info !== null) {
-      bump(info)
+    const skill = resolve(name)
+    if (skill !== null && known[skill.name]?.isFork !== true) {
+      bump(skill)
     }
   }
 
@@ -693,7 +799,7 @@ function itemize(loaded: SkillEntry[], started: SkillRun[], latest: number): Ite
     label: label(entry.name),
     count: entry.count,
     look: entry.turn >= latest && entry.turn > 0 ? 'fresh' : 'loaded',
-    details: `${origin(entry)}${entry.count > 1 ? `, loaded ${entry.count} times` : ''}`,
+    details: `${origin(entry)}${entry.count > 1 ? `, loaded ${entry.count} times into the context` : ''}`,
   }))
 
   return items.concat(

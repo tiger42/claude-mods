@@ -1,10 +1,12 @@
 import { atom, read, update } from 'claude-code'
-import type { BoxProps, EngineInterface, Register, RenderElement, Timer } from 'claude-code'
+import type { BoxProps, CommandRunResult, EngineInterface, Register, RenderElement, Timer } from 'claude-code'
 
 import type { UsageReading, UsageWindow } from '../types'
 
 // The latest reading this session knows, from its own responses or another session's
 const reading = atom({ plugin: 'usage-band', key: 'reading' } as const, null)
+// Whether the bars are drawn: the plugin's setting, which /usage-band switches
+const isShown = atom({ plugin: 'usage-band', key: 'isShown' } as const, true)
 
 // Every session writes its readings here, so a fresh session starts with the last one
 const STORE_KEY = 'reading'
@@ -84,14 +86,27 @@ let shimmer: Timer | null = null
 let frame = 0
 const turns = new Set<string>()
 
-export const register: Register = on => {
+export const register: Register = (on, options) => {
   on('session.start', async ($, e, next) => {
+    // A change of the setting reloads the module, and each load starts here
+    await update($, isShown, () => options.isShown !== false)
     await sync($)
+    // Without the command the setting is still in /config. It waits for a turn to end: the setting's change reloads
+    // the module
+    await $.command
+      .register({
+        name: 'usage-band',
+        description: 'Show or hide the usage band (on, off, or nothing to switch)',
+        argumentHint: 'on|off',
+      })
+      .catch(() => undefined)
     // Picks up readings of other sessions and moves the countdowns on
     $.clock.every(30_000, () => void tick($))
 
     return next(e)
   })
+
+  on('command.run', { command: 'usage-band' }, ($, e) => setShown($, e.args))
 
   on('session.measure', async ($, e, next) => {
     if (e.rateLimits.length > 0) {
@@ -113,7 +128,10 @@ export const register: Register = on => {
   // A light runs along the filled part of the bars while Claude works
   on('turn.start', async ($, e, next) => {
     turns.add(e.turnId)
-    if (shimmer === null) {
+    // Hidden bars have nothing to light. The setting is read first, so no wait parts the check from the start and two
+    // turns starting at once start one light
+    const isLit = await read($, isShown)
+    if (isLit && shimmer === null) {
       frame = 0
       shimmer = $.clock.every(80, () => void shine($))
     }
@@ -138,7 +156,7 @@ export const register: Register = on => {
   // chain for the whole band hand the other plugins' drawing on that way
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const data = await read($, reading)
-    if (e.props.hasSurvey || data === null || data.windows.length === 0) {
+    if (e.props.hasSurvey || !(await read($, isShown)) || data === null || data.windows.length === 0) {
       site = null
 
       return next(e)
@@ -476,4 +494,34 @@ function base64(bytes: Uint8Array): string {
   }
 
   return out
+}
+
+// /usage-band on or off, or alone to switch. The choice lives in the plugin's settings, where /config shows it too,
+// and holds in every session
+async function setShown($: EngineInterface, args: string): Promise<CommandRunResult> {
+  const word = args.trim().toLowerCase()
+  if (word !== '' && word !== 'on' && word !== 'off') {
+    return { text: 'Use /usage-band on, /usage-band off, or /usage-band alone to switch.', isTextDisplayOnly: true }
+  }
+
+  const asked = word === '' ? !(await read($, isShown)) : word === 'on'
+  let value: boolean
+  try {
+    // Another plugin's hook may write another value than the one asked for
+    const set = await $.config.set({ key: 'usage-band.isShown', value: asked })
+    if (set.deny !== undefined) {
+      return { text: `Could not change the setting: ${set.deny}`, isTextDisplayOnly: true }
+    }
+    value = set.value !== false
+  } catch (error: unknown) {
+    const reason = error instanceof Error ? error.message : String(error)
+
+    return { text: `Could not change the setting: ${reason}`, isTextDisplayOnly: true }
+  }
+  await update($, isShown, () => value)
+
+  return {
+    text: value ? 'Usage band shown.' : 'Usage band hidden in every session; /usage-band on shows it again.',
+    isTextDisplayOnly: true,
+  }
 }

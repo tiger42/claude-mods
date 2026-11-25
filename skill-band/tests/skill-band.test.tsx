@@ -15,6 +15,10 @@ const BAND = {
 const PILL_SURFACES = ['desktop', 'vscode'] as const
 const SURFACES = ['terminal', ...PILL_SURFACES] as const
 
+const START = { cwd: '/tmp', surface: 'terminal', isInteractive: true } as const
+// A command the person typed
+const TYPED = { origin: { kind: 'composer' as const }, presentation: { isFullscreen: false, columns: 120 } }
+
 type Skill = {
   source: string
   pluginName?: string
@@ -24,8 +28,9 @@ type Skill = {
   runs?: 'foreground' | 'background'
   // A Skill call that answers as soon as its agent is under way, before the agent's first turn is through
   isEager?: true
-  // How its Skill call goes wrong: its agent is stopped, or the call throws past the expansion
-  breaks?: 'stopped' | 'throws'
+  // How its Skill call goes wrong: its agent is stopped, the call reports the skill failed, or it throws past the
+  // expansion
+  breaks?: 'stopped' | 'fails' | 'throws'
 }
 
 // The skills the session can expand, as the engine describes them. A built-in has no file, and its frontmatter
@@ -72,6 +77,7 @@ const SKILLS: Record<string, Skill> = {
   dash: { source: 'built-in', frontmatter: {}, runs: 'background', isEager: true },
   halt: { source: 'built-in', frontmatter: {}, runs: 'foreground', breaks: 'stopped' },
   crash: { source: 'built-in', frontmatter: {}, breaks: 'throws' },
+  flop: { source: 'built-in', frontmatter: {}, runs: 'foreground', breaks: 'fails' },
 }
 
 type World = {
@@ -80,11 +86,23 @@ type World = {
   isUnreadable?: boolean
   // What an Agent call with the prompt 'hold' waits for
   hold?: Promise<void>
+  // Why the settings refuse a change
+  refuses?: string
+  // What another plugin writes for the setting, whatever was asked
+  forces?: boolean
+  // Why every submission is refused on its way
+  drops?: string
 }
 
-// What the engine answers beneath the plugin: the toasts recorded, the clock, and the work left running unawaited
-function beneath($: Engine, on: On, { messages = [], listing = [], isUnreadable = false, hold }: World = {}) {
+// What the engine answers beneath the plugin: the toasts and settings recorded, the clock, and the work left running
+// unawaited
+function beneath(
+  $: Engine,
+  on: On,
+  { messages = [], listing = [], isUnreadable = false, hold, refuses, forces, drops }: World = {},
+) {
   const toasts: string[] = []
+  const settings: { key: string; value: unknown }[] = []
   const pending: Promise<unknown>[] = []
 
   let forks = 0
@@ -129,8 +147,9 @@ function beneath($: Engine, on: On, { messages = [], listing = [], isUnreadable 
     }
 
     await agentDone($, agentId)
+    const success = skill.breaks !== 'fails'
 
-    return { result: { success: true, commandName: e.skill, status: 'forked', agentId, result: 'done' } }
+    return { result: { success, commandName: e.skill, status: 'forked', agentId, result: success ? 'done' : 'failed' } }
   })
   // A subagent the Agent tool starts: its first turn comes while the spawn is under way, the skills its definition
   // names are expanded right after. One in the background answers once spawned, its preloads and first turn to come
@@ -168,7 +187,7 @@ function beneath($: Engine, on: On, { messages = [], listing = [], isUnreadable 
 
     return { model: 'model', agentId }
   })
-  on('prompt.submit', (_$, e) => ({ text: e.text }))
+  on('prompt.submit', (_$, e) => (drops === undefined ? { text: e.text } : { drop: drops }))
   on('turn.start', (_$, e) => ({ turnId: e.turnId }))
   on('turn.complete', (_$, e) => ({ text: e.answer }))
   on('classic.SessionStart', () => ({}))
@@ -207,7 +226,19 @@ function beneath($: Engine, on: On, { messages = [], listing = [], isUnreadable 
     return <Box />
   })
 
-  return { toasts, clock, pending }
+  on('session.start', (_$, e) => ({ cwd: e.cwd }))
+  on('command.register', (_$, e) => ({ value: { command: e.name } }))
+  on('config.set', (_$, e) => {
+    if (refuses !== undefined) {
+      return { deny: refuses }
+    }
+    const value = forces ?? e.value
+    settings.push({ key: e.key, value })
+
+    return { value }
+  })
+
+  return { toasts, clock, pending, settings }
 }
 
 async function expand($: Engine, name: string) {
@@ -336,7 +367,9 @@ test('a typed skill shows, and a second load is counted', async ($, on) => {
 
   const pills = await mount($, 'desktop')
   expect(String((await pills.find({ type: 'Svg' }))?.props.source)).toContain('>commit ×2</text>')
-  expect((await pills.find({ type: 'Svg' }))?.props.alt).toBe('commit (project skill, loaded 2 times): Write a commit message.')
+  expect((await pills.find({ type: 'Svg' }))?.props.alt).toBe(
+    'commit (project skill, loaded 2 times into the context): Write a commit message.',
+  )
   await pills.unmount()
 })
 
@@ -740,4 +773,225 @@ test('a row at the top of the band keeps no gap above it', async ($, on) => {
     expect((await ui.find({ type: 'Box' }))?.props.marginTop ?? 0).toBe(0)
     await ui.unmount()
   }
+})
+
+const HIDDEN = { options: { isShown: false } }
+
+test('with the setting off the row is hidden, and the skills are still counted', HIDDEN, async ($, on) => {
+  const { settings } = beneath($, on)
+  await $.session.start(START)
+  await turn($, 't1', () => $.tool.call({ tool: 'Skill', skill: 'commit' }))
+
+  for (const surface of SURFACES) {
+    const ui = await mount($, surface)
+    expect(await ui.find({ type: 'Text', text: /Skills/ })).toBeUndefined()
+    await ui.unmount()
+  }
+
+  const shown = await $.command.run({ ...TYPED, command: 'skill-band', args: 'on' })
+  expect(shown.text).toBe('Skill band shown.')
+  expect(settings).toEqual([{ key: 'skill-band.isShown', value: true }])
+  const ui = await mount($, 'terminal')
+  expect(await ui.find({ type: 'Text', text: 'commit' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('/skill-band alone switches the row and writes the setting', async ($, on) => {
+  const { settings } = beneath($, on)
+  await $.session.start(START)
+  await turn($, 't1', () => $.tool.call({ tool: 'Skill', skill: 'commit' }))
+
+  const hidden = await $.command.run({ ...TYPED, command: 'skill-band', args: '' })
+  expect(hidden.text).toBe('Skill band hidden in every session; /skill-band on shows it again.')
+  const pills = await mount($, 'desktop')
+  expect(await pills.find({ type: 'Svg' })).toBeUndefined()
+  await pills.unmount()
+
+  await $.command.run({ ...TYPED, command: 'skill-band', args: '' })
+  await $.command.run({ ...TYPED, command: 'skill-band', args: ' OFF ' })
+  expect(settings.map(setting => setting.value)).toEqual([false, true, false])
+
+  // Any other word changes nothing
+  const unknown = await $.command.run({ ...TYPED, command: 'skill-band', args: 'maybe' })
+  expect(unknown.text).toBe('Use /skill-band on, /skill-band off, or /skill-band alone to switch.')
+  expect(settings).toHaveLength(3)
+})
+
+test('a change the settings refuse leaves the row as it was', async ($, on) => {
+  beneath($, on, { refuses: 'managed by the organization' })
+  await $.session.start(START)
+  await turn($, 't1', () => $.tool.call({ tool: 'Skill', skill: 'commit' }))
+
+  const refused = await $.command.run({ ...TYPED, command: 'skill-band', args: 'off' })
+  expect(refused.text).toBe('Could not change the setting: managed by the organization')
+  const ui = await mount($, 'terminal')
+  expect(await ui.find({ type: 'Text', text: 'commit' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('the value the settings wrote is what holds', async ($, on) => {
+  beneath($, on, { forces: true })
+  await $.session.start(START)
+  await turn($, 't1', () => $.tool.call({ tool: 'Skill', skill: 'commit' }))
+
+  const kept = await $.command.run({ ...TYPED, command: 'skill-band', args: 'off' })
+  expect(kept.text).toBe('Skill band shown.')
+  const ui = await mount($, 'terminal')
+  expect(await ui.find({ type: 'Text', text: 'commit' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a resumed conversation leaves out the skills that ran in an agent of their own', async ($, on) => {
+  beneath($, on, {
+    messages: [
+      { role: 'user', text: '<command-name>/review</command-name>', toolUses: [] },
+      { role: 'user', text: '<command-name>/sweep</command-name>', toolUses: [] },
+      { role: 'user', text: '<command-name>/commit</command-name>', toolUses: [] },
+    ],
+  })
+  // Typed, review ran in an agent; called by Claude, so did sweep; commit was loaded
+  await expand($, 'review')
+  await $.turn.start({ text: '', turnId: 'agent-7-t', agentId: 'agent-7' })
+  await agentDone($, 'agent-7')
+  await turn($, 't1', () => $.tool.call({ tool: 'Skill', skill: 'sweep' }))
+  await typed($, 'commit')
+  await $.classic.SessionStart({ source: 'clear' })
+  await $.classic.SessionStart({ source: 'resume' })
+
+  const ui = await mount($, 'terminal')
+  expect((await ui.findAll({ type: 'Button' })).map(button => String(button.key))).toEqual(['skill:commit'])
+  await ui.unmount()
+})
+
+test('a resume counts the skills one response loaded once each, its rows apart or together', async ($, on) => {
+  const call = (tool_use_id: string, skill: string) => ({
+    tool_use_id,
+    tool: 'Skill',
+    input: { skill },
+    result: { success: true, commandName: skill },
+    text: 'Launching skill',
+  })
+  beneath($, on, {
+    messages: [
+      { role: 'user', text: 'Write the letter', toolUses: [] },
+      // One response, a row for each of its two calls, then their command rows
+      { role: 'assistant', text: '', toolUses: [call('u1', 'docx')] },
+      { role: 'assistant', text: '', toolUses: [call('u2', 'commit')] },
+      { role: 'user', text: '<command-name>docx</command-name>', toolUses: [] },
+      { role: 'user', text: '<command-name>commit</command-name>', toolUses: [] },
+    ],
+  })
+  await typed($, 'docx')
+  await typed($, 'commit')
+  await $.classic.SessionStart({ source: 'clear' })
+  await $.classic.SessionStart({ source: 'resume' })
+
+  const ui = await mount($, 'terminal')
+  const keys = (await ui.findAll({ type: 'Button' })).map(button => String(button.key))
+  expect(keys).toEqual(['skill:docx', 'skill:commit'])
+  expect(await ui.find({ type: 'Text', text: / ×/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('a forking skill whose Skill call reports a failure shows it failed', async ($, on) => {
+  beneath($, on)
+  await turn($, 't1', () => $.tool.call({ tool: 'Skill', skill: 'flop' }))
+
+  const ui = await mount($, 'terminal')
+  expect(await ui.find({ type: 'Text', text: '✗ ' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '✓ ' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('a typed skill whose submission was refused leaves no name waiting', async ($, on) => {
+  beneath($, on, { drops: 'not now' })
+  await $.prompt
+    .submit({ text: '/review', command: { name: 'review', args: '' }, wait: false, origin: { kind: 'composer' } })
+    .catch(() => undefined)
+  // Typed once more, it runs in an agent of its own and raises no prompt.submit
+  await expand($, 'review')
+  await $.turn.start({ text: '', turnId: 'agent-7-t', agentId: 'agent-7' })
+
+  const ui = await mount($, 'terminal')
+  expect(await ui.find({ type: 'Text', text: '⟳ ' })).toBeDefined()
+  expect(await ui.findAll({ type: 'Button' })).toHaveLength(1)
+  await ui.unmount()
+})
+
+// A command typed over the running turn: it waits for the turn to end
+async function queued($: Engine, turnId: string, name: string) {
+  const command = { name, args: '' }
+  await $.prompt.submit({ text: `/${name}`, command, wait: false, origin: { kind: 'composer' }, turnId })
+}
+
+test('a skill typed over a running turn counts once it expands, whatever is typed after it', async ($, on) => {
+  beneath($, on)
+  await $.turn.start({ text: '', turnId: 't1' })
+  await queued($, 't1', 'commit')
+  await $.prompt.submit({ text: 'Check the tests too', wait: false, origin: { kind: 'composer' }, turnId: 't1' })
+  await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' })
+  await expand($, 'commit')
+
+  const ui = await mount($, 'terminal')
+  expect(await ui.find({ type: 'Text', text: 'commit' })).toBeDefined()
+  await ui.unmount()
+})
+
+test("a subagent's preload is not taken for a skill typed over the turn", async ($, on) => {
+  const { clock } = beneath($, on)
+  await $.turn.start({ text: '', turnId: 't1' })
+  await queued($, 't1', 'commit')
+  // A subagent the turn starts has commit preloaded, among others
+  await $.tool.call({ tool: 'Agent', description: 'Look', prompt: 'go' })
+
+  const none = await mount($, 'terminal')
+  expect(await none.find({ type: 'Text', text: /Skills/ })).toBeUndefined()
+  await none.unmount()
+
+  await clock.advance(5000)
+  await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' })
+  await expand($, 'commit')
+  const ui = await mount($, 'terminal')
+  expect(await ui.find({ type: 'Text', text: 'commit' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: / ×/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test("a skill's file says whether it forks, whatever the cache knew of its name", async ($, on) => {
+  beneath($, on, {
+    listing: [{ name: 'explore', source: 'projectSettings' }],
+    messages: [{ role: 'user', text: '<command-name>/explore</command-name>', toolUses: [] }],
+  })
+  // This explore runs in an agent of its own
+  await turn($, 't1', () => $.tool.call({ tool: 'Skill', skill: 'explore' }))
+  // Another project's explore, whose file declares no fork, loaded by a subagent there
+  await $.skill.prompt({
+    skill: 'explore',
+    text: 'body',
+    frontmatter: { description: 'Explore project B.' },
+    source: 'projectSettings',
+    path: '/b/.claude/skills/explore/SKILL.md',
+  })
+  await $.classic.SessionStart({ source: 'clear' })
+  await $.classic.SessionStart({ source: 'resume' })
+
+  const ui = await mount($, 'terminal')
+  expect((await ui.findAll({ type: 'Button' })).map(button => String(button.key))).toEqual(['skill:explore'])
+  await ui.unmount()
+})
+
+test('a built-in once taken for a fork counts again once typed and loaded inline', async ($, on) => {
+  beneath($, on, {
+    messages: [{ role: 'user', text: '<command-name>/simplify</command-name>', toolUses: [] }],
+  })
+  // An unrelated agent starts right after its expansion
+  await expand($, 'simplify')
+  await $.turn.start({ text: '', turnId: 'memory-1-t', agentId: 'memory-1' })
+  await typed($, 'simplify')
+  await $.classic.SessionStart({ source: 'clear' })
+  await $.classic.SessionStart({ source: 'resume' })
+
+  const ui = await mount($, 'terminal')
+  expect((await ui.findAll({ type: 'Button' })).map(button => String(button.key))).toEqual(['skill:simplify'])
+  await ui.unmount()
 })

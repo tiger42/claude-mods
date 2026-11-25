@@ -6,6 +6,10 @@ export type UsageReading = { at: number; windows: UsageWindow[] }
 
 declare module 'claude-code' {
   interface PluginState {
-    'usage-band': { reading: UsageReading | null }
+    'usage-band': {
+      reading: UsageReading | null
+      // Whether the bars are drawn, as the plugin's setting has it
+      isShown: boolean
+    }
   }
 }

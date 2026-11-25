@@ -71,11 +71,13 @@ In the terminal the names stand in one line, separated by ` · `, and wrap where
 | teal   | claude.ai account                        |
 | indigo | managed by the organization              |
 
-In the terminal these are the theme's own colors, so they follow a light or dark theme. The skills of the latest turn stand out: bold in the terminal, a filled pill in the Desktop app and VS Code; the others are plain, or a tinted pill with an outline. A plugin's prefix is left out (`anthropic-skills:docx` reads `docx`) unless two skills would then read alike, and a skill loaded more than once carries a count (`docx ×2`).
+In the terminal these are the theme's own colors, so they follow a light or dark theme. The skills of the latest turn stand out: bold in the terminal, a filled pill in the Desktop app and VS Code; the others are plain, or a tinted pill with an outline. A plugin's prefix is left out (`anthropic-skills:docx` reads `docx`) unless two skills would then read alike. A count such as `docx ×2` means the skill was loaded twice: each load adds its full text to the conversation again, next to the earlier one, so the skill takes up twice the room in the context.
 
 In the Desktop app, hovering a pill shows the skill's full name, its source and its description as a tooltip; Claude Code hands mods no description for its built-in skills. VS Code draws the pills as plain pictures, with no tooltip. In the terminal a click on a name shows the same as a toast; without mouse reporting, `ctrl+x tab` focuses the band and Enter does it.
 
 A compaction leaves the row as it is. Claude Code stacks the row with the other mods' rows in the band, under the bars of usage-band. In the terminal, collapse the band with `ctrl+x ctrl+a`.
+
+`/skill-band off` hides the row in every session until `/skill-band on`; `/skill-band` alone switches it. The skills are still counted while it's hidden, so it comes back up to date. The same switch is the plugin's option in `/config`.
 
 skill-band needs Claude Code 2.1.330 or later.
 
@@ -98,6 +100,8 @@ How to read it:
 - **Forecast:** the pace so far, carried forward: used ÷ share of the window elapsed.
 
 Draws in the terminal, in the Desktop app's Code tab and in the VS Code extension; outside the terminal the bars are drawn as SVG and grow with the window into the room beside the figures. Shows nothing for API-key accounts, which have no rate-limit windows.
+
+`/usage-band off` hides the bars in every session until `/usage-band on`; `/usage-band` alone switches them. The readings still come in while they're hidden, so they come back up to date. The same switch is the plugin's option in `/config`.
 
 ## Development
 
