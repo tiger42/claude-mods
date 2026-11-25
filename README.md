@@ -1,8 +1,93 @@
 # claude-mods
 
-Personal [Claude Code mods](https://code.claude.com/docs/en/plugins/mods/overview), packaged as a plugin marketplace.
+Personal [Claude Code mods](https://code.claude.com/docs/en/plugins/mods/overview), packaged as a plugin marketplace; [Install](#install) below shows how to add them.
 
 Mods run in Claude Code: in the terminal, in the Desktop app's Code tab and in the VS Code extension, not in chat or Cowork. They need Claude Code 2.1.287 or later; the Desktop app brings its own copy, which needs 2.1.286 (`/status` in a Code tab session shows it), and the VS Code extension draws them from 2.1.299. Some mods use parts of the mod API added later and need a newer version, which their section names. They don't load in cloud sessions or in the Desktop app's WSL sessions.
+
+## Mods
+
+| Mod                             | What it does                                                          | Runs in                        |
+| ------------------------------- | --------------------------------------------------------------------- | ------------------------------ |
+| [color-chooser](#color-chooser) | Sets the session color with a click instead of `/color`               | Terminal                       |
+| [skill-band](#skill-band)       | Shows which skills are loaded into the conversation                   | Terminal, Desktop app, VS Code |
+| [usage-band](#usage-band)       | Shows the 5-hour and weekly limits of a subscription, with a forecast | Terminal, Desktop app, VS Code |
+
+### color-chooser
+
+A 🎨 button in the band above the prompt opens a picker with the session colors of `/color`, so you set the color with a click instead of typing it. Terminal only: the session color tints the terminal's prompt bar and nothing in the Desktop app.
+
+![color-chooser: the 🎨 button in the band above the prompt and the picker with its swatches](images/color-chooser.png)
+
+The picker shows the colors as swatches, three to a row. A click on a swatch or its digit sets the color and closes the picker; Esc closes it unchanged. The current color carries a check, including one set with a typed `/color`. `/colors` opens the picker too, for when the band is collapsed.
+
+While Claude is working, a color picked in the picker waits for the turn to end: Claude Code runs a mod's `/color` only once the session is idle, unlike a typed `/color`, which takes effect at once. Beside the 🎨 button the band says so (`● red once Claude is done`) until the color is set, a toast says it too, and in the picker its swatch carries `…`.
+
+To skip the wait, check **Via prompt** in the picker (`p`; also under `/config` as the plugin's option). A color picked while Claude works then goes into the prompt as `/color <color>`, and Enter sets it at once; the band above the prompt (`● Press Enter to set red`) and the hint line under it say so. A draft you have typed is never replaced: with text in the prompt, the color waits for the turn as above. The last choice always stands: a `/color` typed while a pick waits is set again once the queue has run the pick.
+
+The swatches are painted through the theme exactly as the prompt bar is, so they look the same in any color depth. With 256 colors or more the picker offers all eight colors and `default`. In 16 colors (`TERM=xterm` with no `COLORTERM`, typical over SSH) orange draws as red, blue as cyan and pink as purple, so it offers only red, green, yellow, purple, cyan and `default`; `COLORTERM=truecolor` brings the rest back if the terminal supports it. To switch it on, check that `printf '\e[38;2;217;119;87m██ orange\e[0m\n'` prints orange rather than red, then add `export COLORTERM=truecolor` to the shell profile (`~/.bashrc`) of the machine Claude Code runs on, the server when you connect over SSH, and start Claude Code anew. A session moved to the background (from the sessions overview) always runs in full color, whatever the terminal it was started from, so the picker there offers all eight.
+
+Shares the band with other mods: Claude Code gives each mod there a row of its own and stacks them, and the button leaves its own row for the right end of the first one, beside the band's `[-]`.
+
+### skill-band
+
+A row above the prompt naming the skills loaded into the conversation, so you see at a glance which instructions Claude works with; a skill that runs in an agent of its own shows while it runs. Needs Claude Code 2.1.330 or later.
+
+![skill-band: the skills loaded into the conversation, colored by source, above the prompt (CLI)](images/skill-band.png)<br>
+<sub>Terminal</sub>
+
+![skill-band: the skills loaded into the conversation as colored pills above the prompt (app)](images/skill-band-app.png)<br>
+<sub>Desktop app</sub>
+
+![skill-band: the skills loaded into the conversation as colored pills above the prompt (VS Code)](images/skill-band-vscode.png)<br>
+<sub>VS Code extension</sub>
+
+A skill counts once its text has entered the main conversation: typed as `/name`, or loaded by Claude through the Skill tool. Skills a subagent loads stay out, since their text never reaches the main conversation. The row appears with the first skill and takes no room before it. `/clear` empties it, and a resumed conversation (`--resume`, `/resume`) starts with the skills its messages loaded.
+
+A skill that runs in an agent of its own (`context: fork` in its file, or a built-in such as `/code-review`) joins the row for as long as it runs, after the loaded skills (in the terminal set apart by ` | `): `⟳ code-review`, in italics in the terminal, a pill with a moving dashed outline in the Desktop app and VS Code. Once its agent is done the mark turns to `✓`, or to `✗` when it failed or was stopped, and the entry goes with your next prompt. Forks started by a subagent stay out here too.
+
+In the terminal the names stand in one line, separated by ` · `, and wrap where they don't fit. In the Desktop app and in VS Code each skill is a rounded pill. The color says where a skill comes from:
+
+| Color  | Source                                   |
+| ------ | ---------------------------------------- |
+| blue   | personal skill (`~/.claude/skills`)      |
+| green  | project skill (`.claude/skills`)         |
+| purple | plugin                                   |
+| orange | built into Claude Code                   |
+| amber  | MCP server                               |
+| teal   | claude.ai account                        |
+| indigo | managed by the organization              |
+
+In the terminal these are the theme's own colors, so they follow a light or dark theme. The skills of the latest turn stand out: bold in the terminal, a filled pill in the Desktop app and VS Code; the others are plain, or a tinted pill with an outline. A plugin's prefix is left out (`anthropic-skills:docx` reads `docx`) unless two skills would then read alike. A count such as `docx ×2` means the skill was loaded twice: each load adds its full text to the conversation again, next to the earlier one, so the skill takes up twice the room in the context.
+
+In the Desktop app, hovering a pill shows the skill's full name, its source and its description as a tooltip; Claude Code hands mods no description for its built-in skills. VS Code draws the pills as plain pictures, with no tooltip. In the terminal a click on a name shows the same as a toast; without mouse reporting, `ctrl+x tab` focuses the band and Enter does it.
+
+A compaction leaves the row as it is. Claude Code stacks the row with the other mods' rows in the band, under the bars of usage-band. In the terminal, collapse the band with `ctrl+x ctrl+a`.
+
+`/skill-band off` hides the row in every session until `/skill-band on`; `/skill-band` alone switches it. The skills are still counted while it's hidden, so it comes back up to date. The same switch is the plugin's option in `/config`.
+
+### usage-band
+
+Band above the prompt showing the 5-hour and weekly rate limits of a Claude subscription, with a countdown to each reset and a forecast at the current rate. Shows nothing for API-key accounts, which have no rate-limit windows.
+
+![usage-band: 5-hour and weekly limit bars above the prompt (CLI)](images/usage-band.png)<br>
+<sub>Terminal</sub>
+
+![usage-band: 5-hour and weekly limit bars above the prompt (app)](images/usage-band-app.png)<br>
+<sub>Desktop app</sub>
+
+![usage-band: 5-hour and weekly limit bars above the prompt (VS Code)](images/usage-band-vscode.png)<br>
+<sub>VS Code extension</sub>
+
+Each limit gets a gradient bar, a white tick for the time elapsed in the window, a countdown to the reset and a forecast at the current rate (`→ ~75% at reset` or `▲ full in 40m`). In the terminal a light sweeps the bars while Claude works. A new session starts from the last reading of any other session on the same machine. Claude Code gives each mod in the band a row of its own and stacks them: other mods' rows go under the bars, and the 🎨 button of color-chooser sits at the right end of their first line. In the terminal, collapse the band with `ctrl+x ctrl+a`.
+
+How to read it:
+
+- **White tick:** how much of the window has already passed. If the bar ends left of it, you are using the limit more slowly than it allows; right of it, faster.
+- **Forecast:** the pace so far, carried forward: used ÷ share of the window elapsed.
+
+Draws in the terminal, in the Desktop app's Code tab and in the VS Code extension; outside the terminal the bars are drawn as SVG and grow with the window into the room beside the figures.
+
+`/usage-band off` hides the bars in every session until `/usage-band on`; `/usage-band` alone switches them. The readings still come in while they're hidden, so they come back up to date. The same switch is the plugin's option in `/config`.
 
 ## Install
 
@@ -28,81 +113,6 @@ Add `--scope project` to the install to record the mod in the current repository
 
 To update, run `claude plugin marketplace update tiger42`, then `claude plugin update <mod>@tiger42`, and start a new session. Or let Claude Code do it: in `/plugin` in the terminal, go to **Marketplaces**, select `tiger42` and choose **Enable auto-update**.
 
-## Mods
-
-### color-chooser
-
-![color-chooser: the 🎨 button in the band above the prompt and the picker with its swatches](images/color-chooser.png)
-
-A 🎨 button at the right end of the band above the prompt opens a picker with the session colors of `/color` as swatches, three to a row. A click on a swatch or its digit sets the color and closes the picker; Esc closes it unchanged. The current color carries a check, including one set with a typed `/color`. `/colors` opens the picker too, for when the band is collapsed.
-
-While Claude is working, a color picked in the picker waits for the turn to end: Claude Code runs a mod's `/color` only once the session is idle, unlike a typed `/color`, which takes effect at once. Beside the 🎨 button the band says so (`● red once Claude is done`) until the color is set, a toast says it too, and in the picker its swatch carries `…`.
-
-To skip the wait, check **Via prompt** in the picker (`p`; also under `/config` as the plugin's option). A color picked while Claude works then goes into the prompt as `/color <color>`, and Enter sets it at once; the band above the prompt (`● Press Enter to set red`) and the hint line under it say so. A draft you have typed is never replaced: with text in the prompt, the color waits for the turn as above. The last choice always stands: a `/color` typed while a pick waits is set again once the queue has run the pick.
-
-The swatches are painted through the theme exactly as the prompt bar is, so they look the same in any color depth. With 256 colors or more the picker offers all eight colors and `default`. In 16 colors (`TERM=xterm` with no `COLORTERM`, typical over SSH) orange draws as red, blue as cyan and pink as purple, so it offers only red, green, yellow, purple, cyan and `default`; `COLORTERM=truecolor` brings the rest back if the terminal supports it. To switch it on, check that `printf '\e[38;2;217;119;87m██ orange\e[0m\n'` prints orange rather than red, then add `export COLORTERM=truecolor` to the shell profile (`~/.bashrc`) of the machine Claude Code runs on, the server when you connect over SSH, and start Claude Code anew. A session moved to the background (from the sessions overview) always runs in full color, whatever the terminal it was started from, so the picker there offers all eight.
-
-Shares the band with other mods: Claude Code gives each mod there a row of its own and stacks them, and the button leaves its own row for the right end of the first one, beside the band's `[-]`. Terminal only: the session color tints the terminal's prompt bar and nothing in the Desktop app, so the button and `/colors` stay out of other surfaces.
-
-### skill-band
-
-![skill-band: the skills loaded into the conversation, colored by source, above the prompt (CLI)](images/skill-band.png)<br>
-<sub>Terminal</sub>
-
-![skill-band: the skills loaded into the conversation as colored pills above the prompt (app)](images/skill-band-app.png)<br>
-<sub>Desktop app</sub>
-
-![skill-band: the skills loaded into the conversation as colored pills above the prompt (VS Code)](images/skill-band-vscode.png)<br>
-<sub>VS Code extension</sub>
-
-A row above the prompt naming the skills loaded into the conversation, so you see at a glance which instructions Claude works with. A skill counts once its text has entered the main conversation: typed as `/name`, or loaded by Claude through the Skill tool. Skills a subagent loads stay out, since their text never reaches the main conversation. The row appears with the first skill and takes no room before it. `/clear` empties it, and a resumed conversation (`--resume`, `/resume`) starts with the skills its messages loaded.
-
-A skill that runs in an agent of its own (`context: fork` in its file, or a built-in such as `/code-review`) joins the row for as long as it runs, after the loaded skills (in the terminal set apart by ` | `): `⟳ code-review`, in italics in the terminal, a pill with a moving dashed outline in the Desktop app and VS Code. Once its agent is done the mark turns to `✓`, or to `✗` when it failed or was stopped, and the entry goes with your next prompt. Forks started by a subagent stay out here too.
-
-In the terminal the names stand in one line, separated by ` · `, and wrap where they don't fit. In the Desktop app and in VS Code each skill is a rounded pill. The color says where a skill comes from:
-
-| Color  | Source                                   |
-| ------ | ---------------------------------------- |
-| blue   | personal skill (`~/.claude/skills`)      |
-| green  | project skill (`.claude/skills`)         |
-| purple | plugin                                   |
-| orange | built into Claude Code                   |
-| amber  | MCP server                               |
-| teal   | claude.ai account                        |
-| indigo | managed by the organization              |
-
-In the terminal these are the theme's own colors, so they follow a light or dark theme. The skills of the latest turn stand out: bold in the terminal, a filled pill in the Desktop app and VS Code; the others are plain, or a tinted pill with an outline. A plugin's prefix is left out (`anthropic-skills:docx` reads `docx`) unless two skills would then read alike. A count such as `docx ×2` means the skill was loaded twice: each load adds its full text to the conversation again, next to the earlier one, so the skill takes up twice the room in the context.
-
-In the Desktop app, hovering a pill shows the skill's full name, its source and its description as a tooltip; Claude Code hands mods no description for its built-in skills. VS Code draws the pills as plain pictures, with no tooltip. In the terminal a click on a name shows the same as a toast; without mouse reporting, `ctrl+x tab` focuses the band and Enter does it.
-
-A compaction leaves the row as it is. Claude Code stacks the row with the other mods' rows in the band, under the bars of usage-band. In the terminal, collapse the band with `ctrl+x ctrl+a`.
-
-`/skill-band off` hides the row in every session until `/skill-band on`; `/skill-band` alone switches it. The skills are still counted while it's hidden, so it comes back up to date. The same switch is the plugin's option in `/config`.
-
-skill-band needs Claude Code 2.1.330 or later.
-
-### usage-band
-
-![usage-band: 5-hour and weekly limit bars above the prompt (CLI)](images/usage-band.png)<br>
-<sub>Terminal</sub>
-
-![usage-band: 5-hour and weekly limit bars above the prompt (app)](images/usage-band-app.png)<br>
-<sub>Desktop app</sub>
-
-![usage-band: 5-hour and weekly limit bars above the prompt (VS Code)](images/usage-band-vscode.png)<br>
-<sub>VS Code extension</sub>
-
-Band above the prompt showing the 5-hour and weekly rate limits of a Claude subscription. Each limit gets a gradient bar, a white tick for the time elapsed in the window, a countdown to the reset and a forecast at the current rate (`→ ~75% at reset` or `▲ full in 40m`). In the terminal a light sweeps the bars while Claude works. A new session starts from the last reading of any other session on the same machine. Claude Code gives each mod in the band a row of its own and stacks them: other mods' rows go under the bars, and the 🎨 button of color-chooser sits at the right end of their first line. In the terminal, collapse the band with `ctrl+x ctrl+a`.
-
-How to read it:
-
-- **White tick:** how much of the window has already passed. If the bar ends left of it, you are using the limit more slowly than it allows; right of it, faster.
-- **Forecast:** the pace so far, carried forward: used ÷ share of the window elapsed.
-
-Draws in the terminal, in the Desktop app's Code tab and in the VS Code extension; outside the terminal the bars are drawn as SVG and grow with the window into the room beside the figures. Shows nothing for API-key accounts, which have no rate-limit windows.
-
-`/usage-band off` hides the bars in every session until `/usage-band on`; `/usage-band` alone switches them. The readings still come in while they're hidden, so they come back up to date. The same switch is the plugin's option in `/config`.
-
 ## Development
 
 ```bash
@@ -113,7 +123,7 @@ claude plugin test ./<mod>       # runs <mod>/tests/*.test.ts(x)
 
 `--plugin-dir` writes type declarations to `<mod>/.claude-plugin/types/` (git-ignored). Type-checking needs TypeScript 5.4 or later.
 
-To add a mod, create its folder, list it under `plugins` in `.claude-plugin/marketplace.json` and add a section above.
+To add a mod, create its folder, list it under `plugins` in `.claude-plugin/marketplace.json`, and add a row to the overview and a section above.
 
 An install from GitHub, through the app or on the command line, tells an update by the `version` in a mod's `.claude-plugin/plugin.json`, so raise it with every change to a mod. A change outside the mod folders, such as to this README, needs no bump.
 
