@@ -2,7 +2,7 @@
 
 Personal [Claude Code mods](https://code.claude.com/docs/en/plugins/mods/overview), packaged as a plugin marketplace.
 
-Mods run in Claude Code: in the terminal, in the Desktop app's Code tab and in the VS Code extension, not in chat or Cowork. They need Claude Code 2.1.287 or later; the Desktop app brings its own copy, which needs 2.1.286 (`/status` in a Code tab session shows it), and the VS Code extension draws them from 2.1.299. They don't load in cloud sessions or in the Desktop app's WSL sessions.
+Mods run in Claude Code: in the terminal, in the Desktop app's Code tab and in the VS Code extension, not in chat or Cowork. They need Claude Code 2.1.287 or later; the Desktop app brings its own copy, which needs 2.1.286 (`/status` in a Code tab session shows it), and the VS Code extension draws them from 2.1.299. Some mods use parts of the mod API added later and need a newer version, which their section names. They don't load in cloud sessions or in the Desktop app's WSL sessions.
 
 ## Install
 
@@ -43,6 +43,41 @@ To skip the wait, check **Via prompt** in the picker (`p`; also under `/config` 
 The swatches are painted through the theme exactly as the prompt bar is, so they look the same in any color depth. With 256 colors or more the picker offers all eight colors and `default`. In 16 colors (`TERM=xterm` with no `COLORTERM`, typical over SSH) orange draws as red, blue as cyan and pink as purple, so it offers only red, green, yellow, purple, cyan and `default`; `COLORTERM=truecolor` brings the rest back if the terminal supports it. To switch it on, check that `printf '\e[38;2;217;119;87m██ orange\e[0m\n'` prints orange rather than red, then add `export COLORTERM=truecolor` to the shell profile (`~/.bashrc`) of the machine Claude Code runs on, the server when you connect over SSH, and start Claude Code anew. A session moved to the background (from the sessions overview) always runs in full color, whatever the terminal it was started from, so the picker there offers all eight.
 
 Shares the band with other mods: Claude Code gives each mod there a row of its own and stacks them, and the button leaves its own row for the right end of the first one, beside the band's `[-]`. Terminal only: the session color tints the terminal's prompt bar and nothing in the Desktop app, so the button and `/colors` stay out of other surfaces.
+
+### skill-band
+
+![skill-band: the skills loaded into the conversation, colored by source, above the prompt (CLI)](images/skill-band.png)<br>
+<sub>Terminal</sub>
+
+![skill-band: the skills loaded into the conversation as colored pills above the prompt (app)](images/skill-band-app.png)<br>
+<sub>Desktop app</sub>
+
+![skill-band: the skills loaded into the conversation as colored pills above the prompt (VS Code)](images/skill-band-vscode.png)<br>
+<sub>VS Code extension</sub>
+
+A row above the prompt naming the skills loaded into the conversation, so you see at a glance which instructions Claude works with. A skill counts once its text has entered the main conversation: typed as `/name`, or loaded by Claude through the Skill tool. Skills a subagent loads stay out, since their text never reaches the main conversation. The row appears with the first skill and takes no room before it. `/clear` empties it, and a resumed conversation (`--resume`, `/resume`) starts with the skills its messages loaded.
+
+A skill that runs in an agent of its own (`context: fork` in its file, or a built-in such as `/code-review`) joins the row for as long as it runs, after the loaded skills (in the terminal set apart by ` | `): `⟳ code-review`, in italics in the terminal, a pill with a moving dashed outline in the Desktop app and VS Code. Once its agent is done the mark turns to `✓`, or to `✗` when it failed or was stopped, and the entry goes with your next prompt. Forks started by a subagent stay out here too.
+
+In the terminal the names stand in one line, separated by ` · `, and wrap where they don't fit. In the Desktop app and in VS Code each skill is a rounded pill. The color says where a skill comes from:
+
+| Color  | Source                                   |
+| ------ | ---------------------------------------- |
+| blue   | personal skill (`~/.claude/skills`)      |
+| green  | project skill (`.claude/skills`)         |
+| purple | plugin                                   |
+| orange | built into Claude Code                   |
+| amber  | MCP server                               |
+| teal   | claude.ai account                        |
+| indigo | managed by the organization              |
+
+In the terminal these are the theme's own colors, so they follow a light or dark theme. The skills of the latest turn stand out: bold in the terminal, a filled pill in the Desktop app and VS Code; the others are plain, or a tinted pill with an outline. A plugin's prefix is left out (`anthropic-skills:docx` reads `docx`) unless two skills would then read alike, and a skill loaded more than once carries a count (`docx ×2`).
+
+In the Desktop app, hovering a pill shows the skill's full name, its source and its description as a tooltip; Claude Code hands mods no description for its built-in skills. VS Code draws the pills as plain pictures, with no tooltip. In the terminal a click on a name shows the same as a toast; without mouse reporting, `ctrl+x tab` focuses the band and Enter does it.
+
+A compaction leaves the row as it is. Claude Code stacks the row with the other mods' rows in the band, under the bars of usage-band. In the terminal, collapse the band with `ctrl+x ctrl+a`.
+
+skill-band needs Claude Code 2.1.330 or later.
 
 ### usage-band
 

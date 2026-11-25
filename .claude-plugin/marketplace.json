@@ -12,6 +12,11 @@
       "name": "color-chooser",
       "source": "./color-chooser",
       "description": "Palette button above the prompt: pick the session's prompt bar color with a click"
+    },
+    {
+      "name": "skill-band",
+      "source": "./skill-band",
+      "description": "Row above the prompt listing the skills loaded into the conversation, colored by where they come from"
     }
   ]
 }

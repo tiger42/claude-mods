@@ -1,0 +1,796 @@
+import { atom, read, update } from 'claude-code'
+import type {
+  EngineInterface,
+  PromptSubmitInput,
+  Register,
+  RenderElement,
+  SkillPromptInput,
+  TurnCompleteInput,
+} from 'claude-code'
+
+import type { SkillEntry, SkillInfo, SkillRun } from '../types'
+
+// The skills loaded into the main conversation
+const skills = atom({ plugin: 'skill-band', key: 'skills' } as const, [])
+// Counts the main loop's turns, so the band can tell which skills the latest one loaded
+const turn = atom({ plugin: 'skill-band', key: 'turn' } as const, 0)
+// The forking skills the main conversation started, each in an agent of its own
+const runs = atom({ plugin: 'skill-band', key: 'runs' } as const, [])
+
+// What every session learns about a skill, kept across sessions: a resumed conversation names its skills only
+const STORE_KEY = 'info'
+const STORE_MAX = 300
+
+// A forking skill typed as /name has its agent start within milliseconds: an expansion this old was none
+const CLAIM_MS = 2000
+// The skills preloaded into a subagent are expanded right after its first turn has started
+const PRELOAD_MS = 2000
+
+// Text colors on the terminal: the theme's keys, so they suit a light and a dark theme alike, each a hue of its own
+const THEME: Record<string, string> = {
+  userSettings: 'ide',
+  projectSettings: 'success',
+  policySettings: 'permission',
+  plugin: 'autoAccept',
+  'built-in': 'claude',
+  mcp: 'warning',
+  syncedSkills: 'planMode',
+}
+const THEME_OTHER = 'text'
+
+// Pill colors on the other surfaces: middle tones that read on a light and a dark background
+const HEX: Record<string, string> = {
+  userSettings: '#3b82f6',
+  projectSettings: '#16a34a',
+  policySettings: '#6366f1',
+  plugin: '#8b5cf6',
+  'built-in': '#d97757',
+  mcp: '#d97706',
+  syncedSkills: '#0d9488',
+}
+const HEX_OTHER = '#64748b'
+
+const ORIGINS: Record<string, string> = {
+  userSettings: 'personal skill',
+  projectSettings: 'project skill',
+  policySettings: 'managed skill',
+  'built-in': 'built-in skill',
+  mcp: 'MCP skill',
+  syncedSkills: 'skill from the claude.ai account',
+}
+
+// The mark before a run: its own color while it runs, the outcome's once it has ended
+const MARKS: Record<SkillRun['state'], { glyph: string; theme?: string; hex?: string; words: string }> = {
+  running: { glyph: '⟳', words: 'running in an agent of its own' },
+  done: { glyph: '✓', theme: 'success', hex: '#16a34a', words: 'finished in its agent' },
+  failed: { glyph: '✗', theme: 'error', hex: '#dc2626', words: 'failed in its agent' },
+  stopped: { glyph: '✗', theme: 'error', hex: '#dc2626', words: 'stopped in its agent' },
+}
+
+// How a background task's notification says its run ended
+const REPORTED: Record<string, Exclude<SkillRun['state'], 'running'>> = {
+  completed: 'done',
+  failed: 'failed',
+  stopped: 'stopped',
+  killed: 'stopped',
+}
+
+// A pill is drawn in a monospace font, so its width follows from the number of characters
+const PILL_H = 20
+// Room above and below each pill inside its picture, so wrapped rows of pills stand apart on every surface
+const PILL_MARGIN = 3
+const PILL_BOX_H = PILL_H + 2 * PILL_MARGIN
+// The room VS Code keeps above the row under another mod's row: about half a line
+const GAP_PX = 9
+const GAP_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="1" height="${GAP_PX}"/>`
+const PILL_FONT = 12
+const PILL_CHAR_W = PILL_FONT * 0.6
+const PILL_PAD = 9
+const PILL_FONTS = `ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', monospace`
+// An interactive picture's own styles: the arrow and no text selection over the name, a brighter pill under the pointer
+const PILL_STYLE =
+  '<style>*{cursor:default;-webkit-user-select:none;user-select:none}svg:hover{filter:brightness(1.15)}</style>'
+
+// How a skill is drawn: loaded (in the latest turn or before), or a run in an agent and how it stands
+type Look = 'fresh' | 'loaded' | SkillRun['state']
+
+// One name in the band, loaded or run
+type Item = SkillInfo & { key: string; isRun: boolean; label: string; count: number; look: Look; details: string }
+
+// A Skill call of the main loop in flight: the skill its expansion reported, and the run started for it
+type Call = { name: string; info: SkillInfo | null; run: string | null }
+
+// An expansion that may be a forking skill's, until the next agent shows whether it was: a Skill call's, or a
+// loose one (typed) with the time it came
+type Candidate = { info: SkillInfo; call: Call } | { info: SkillInfo; call?: undefined; at: number }
+
+export const register: Register = on => {
+  const calls = new Set<Call>()
+  // The skills a subagent's Skill calls are expanding
+  const subagentCalls: string[] = []
+  const candidates: Candidate[] = []
+  // The agents whose first turn has come
+  const agents = new Set<string>()
+  // The Agent tool's spawns in flight, the main loop's or a subagent's: an agent whose first turn comes meanwhile is
+  // theirs. And when the latest spawn answered: the skills preloaded into its agent are expanded right after
+  let spawning = 0
+  let spawnedAt = Number.NEGATIVE_INFINITY
+  // A skill typed as /name, waiting for its expansion
+  let typed: string | null = null
+  let isWorking = false
+  // The writes of the skill cache, one after another
+  let saving: Promise<unknown> = Promise.resolve()
+  // Per surface, whether another mod's row stands above this one in the band
+  const isBelow = new Map<string, boolean>()
+
+  // Loose candidates no agent followed were no forking skill's
+  const dropLoose = () => {
+    for (let i = candidates.length - 1; i >= 0; i--) {
+      if (candidates[i]?.call === undefined) {
+        candidates.splice(i, 1)
+      }
+    }
+  }
+
+  // A Skill call that has answered, or broken off, is no candidate any more
+  const release = (call: Call) => {
+    calls.delete(call)
+    const index = candidates.findIndex(c => c.call === call)
+    if (index >= 0) {
+      candidates.splice(index, 1)
+    }
+  }
+
+  on('prompt.submit', async ($, e, next) => {
+    // Only a skill's command expands, right after its submission. What arrives unasked in between (a task's
+    // notification) leaves a typed name waiting
+    const isPersons = isPersonsPrompt(e)
+    if (e.command !== undefined) {
+      typed = e.command.name
+    } else if (isPersons) {
+      typed = null
+    }
+
+    if (isPersons) {
+      // The person has seen how the runs ended
+      await clearEnded($).catch(() => undefined)
+    } else if (e.origin.kind === 'task-notification') {
+      for (const [agentId, state] of notified(e.text)) {
+        await end($, agentId, state, true).catch(() => undefined)
+      }
+    }
+
+    return next(e)
+  })
+
+  on('turn.start', async ($, e, next) => {
+    try {
+      if (e.agentId === undefined) {
+        isWorking = true
+        dropLoose()
+        await update($, turn, n => n + 1)
+      } else if (!agents.has(e.agentId)) {
+        agents.add(e.agentId)
+        if (spawning > 0) {
+          dropLoose()
+        } else {
+          // A forking skill's agent starts its first turn right after the skill's expansion. The Skill call's run is
+          // claimed at once, before its answer can come
+          const found = candidates.pop()
+          dropLoose()
+          const id = newRunId()
+          if (found?.call !== undefined) {
+            found.call.run = id
+          }
+          if (found !== undefined && (found.call !== undefined || (await $.clock.now()) - found.at <= CLAIM_MS)) {
+            await start($, found.info, e.agentId, 'running', id)
+          }
+        }
+      }
+    } catch {
+      // The band misses this turn
+    }
+
+    return next(e)
+  })
+
+  on('turn.complete', async ($, e, next) => {
+    if (e.agentId === undefined) {
+      isWorking = false
+    } else {
+      await end($, e.agentId, outcome(e), false).catch(() => undefined)
+    }
+
+    return next(e)
+  })
+
+  // A spawn by the Agent tool; a fork no tool call starts carries no tool_use_id
+  on('agent.spawn', async ($, e, next) => {
+    if (e.tool_use_id === '') {
+      return next(e)
+    }
+
+    spawning += 1
+    try {
+      const spawned = await next(e)
+      // Its agent's first turn may have come while the spawn was under way, or comes after
+      if (spawned.agentId !== undefined) {
+        agents.add(spawned.agentId)
+      }
+      spawnedAt = await $.clock.now().catch(() => spawnedAt)
+
+      return spawned
+    } finally {
+      spawning -= 1
+    }
+  })
+
+  // Every expansion: the main loop's Skill calls, a typed /name, and the skills a subagent is given or loads
+  on('skill.prompt', async ($, e, next) => {
+    const result = await next(e)
+    const info = describe(e)
+    saving = saving.then(() => remember($, info)).catch(() => undefined)
+    await saving
+    const call = [...calls].find(c => c.info === null && isSame(c.name, e.skill))
+
+    // A skill's file says whether it forks. A built-in has no file and comes with empty frontmatter: whether an
+    // agent of its own starts tells
+    const declared = e.frontmatter.context
+    const mayFork = declared === 'fork' || (declared === undefined && e.path === undefined)
+
+    try {
+      if (call !== undefined) {
+        call.info = info
+        if (mayFork) {
+          candidates.push({ info, call })
+        }
+      } else if (subagentCalls.some(name => isSame(name, e.skill))) {
+        // A subagent's: its text never reaches the main conversation
+      } else if (declared !== 'fork' && typed !== null && isSame(typed, e.skill)) {
+        typed = null
+        await add($, info, isWorking)
+      } else if (mayFork) {
+        // A forking skill typed as /name raises no prompt.submit. While a subagent is spawned, or right after, it is
+        // that subagent's preload
+        const now = await $.clock.now()
+        if (spawning === 0 && now - spawnedAt > PRELOAD_MS) {
+          candidates.push({ info, at: now })
+        }
+      }
+    } catch {
+      // The band misses this skill
+    }
+
+    return result
+  })
+
+  on('tool.call', { tool: 'Skill' }, async ($, e, next) => {
+    // A subagent's Skill calls stay out of the band, its forks too
+    if (e.agentId !== undefined) {
+      subagentCalls.push(e.skill)
+      try {
+        return await next(e)
+      } finally {
+        subagentCalls.splice(subagentCalls.indexOf(e.skill), 1)
+      }
+    }
+
+    const call: Call = { name: e.skill, info: null, run: null }
+    calls.add(call)
+    const ran = await next(e).catch(async (error: unknown) => {
+      release(call)
+      // A call that broke off takes its run with it
+      if (call.run !== null) {
+        await fail($, call.run).catch(() => undefined)
+      }
+      throw error
+    })
+    release(call)
+
+    // The band's bookkeeping never costs the call its result
+    try {
+      const isOk = ran.deny === undefined && ran.isError !== true
+      if (isOk && ran.result.status === 'forked') {
+        // The result names the run's agent: in the background it has just started, else it has ended
+        const { agentId } = ran.result
+        const isBackground = ran.result.background === true
+        agents.add(agentId)
+        if (call.run !== null) {
+          await settle($, call.run, agentId, isBackground)
+        } else {
+          const info = call.info ?? (await lookup($, ran.result.commandName || e.skill))
+          await start($, info, agentId, isBackground ? 'running' : 'done', newRunId())
+        }
+      } else if (isOk && ran.result.success) {
+        // Loaded inline: an agent that started meanwhile was another's
+        if (call.run !== null) {
+          await discard($, call.run)
+        }
+        await add($, call.info ?? (await lookup($, ran.result.commandName || e.skill)), isWorking)
+      } else if (call.run !== null) {
+        await fail($, call.run)
+      }
+    } catch {
+      // The band misses this call
+    }
+
+    return ran
+  })
+
+  on('classic.SessionStart', async ($, e, next) => {
+    try {
+      if (e.source === 'clear' || e.source === 'resume') {
+        typed = null
+        candidates.length = 0
+        await update($, runs, () => [])
+      }
+
+      if (e.source === 'clear') {
+        await update($, skills, () => [])
+      } else if (e.source === 'resume') {
+        // A row left empty, rather than the previous conversation's, should its messages not be read
+        const found = await rebuild($).catch(() => [])
+        await update($, skills, () => found)
+      }
+    } catch {
+      // A band left as it was is no reason to hold up the session
+    }
+
+    return next(e)
+  })
+
+  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    const loaded = await read($, skills)
+    const started = await read($, runs)
+    if (e.props.hasSurvey || (loaded.length === 0 && started.length === 0)) {
+      return next(e)
+    }
+
+    const below = await next(e)
+    const items = itemize(loaded, started, await read($, turn))
+    const { Box, Button, Text } = $.ui.resolve(e)
+    let row: RenderElement
+
+    if (e.surface === 'desktop' || e.surface === 'vscode') {
+      const { Svg } = $.ui.resolve(e)
+      // Each pill an interactive picture, whose own tooltip tells in the Desktop app what the skill is. VS Code draws
+      // every picture as an image, without one
+      row = (
+        <Box flexDirection="row" flexWrap="wrap" alignItems="center" columnGap={1}>
+          <Text dimColor>Skills</Text>
+          {items.map(item => {
+            const { source, width } = pill(item)
+
+            return <Svg source={source} alt={summary(item)} width={width} height={PILL_BOX_H} isInteractive />
+          })}
+        </Box>
+      )
+    } else {
+      // The terminal and the mobile apps: the names as text, each a control that shows its description; the runs
+      // follow the loaded skills, set apart by a bar
+      row = (
+        <Box flexDirection="row" flexWrap="wrap">
+          <Text dimColor>{'◆ Skills  '}</Text>
+          {items.map((item, i) => {
+            const before = items[i - 1]
+            const color = THEME[item.source] ?? THEME_OTHER
+            const mark = item.isRun ? MARKS[item.look as SkillRun['state']] : undefined
+
+            return (
+              <Box flexDirection="row">
+                {before !== undefined && <Text dimColor>{before.isRun === item.isRun ? ' · ' : ' | '}</Text>}
+                <Button key={item.key} plain onPress={() => $.ui.toast(summary(item))}>
+                  {mark !== undefined && <Text color={mark.theme ?? color}>{`${mark.glyph} `}</Text>}
+                  <Text
+                    color={color}
+                    bold={item.look === 'fresh'}
+                    italic={item.look === 'running'}
+                    dimColor={item.isRun && item.look !== 'running'}
+                  >
+                    {item.label}
+                  </Text>
+                  {item.count > 1 && <Text dimColor>{` ×${item.count}`}</Text>}
+                </Button>
+              </Box>
+            )
+          })}
+        </Box>
+      )
+    }
+
+    const band = (
+      <Box flexDirection="row" flexWrap="wrap" justifyContent="space-between" columnGap={1}>
+        {row}
+        {below}
+      </Box>
+    )
+    if (e.surface !== 'vscode' || isBelow.get(e.surface) !== true) {
+      return band
+    }
+
+    // VS Code stacks the band's rows with no room between them, and spaces a Box only by whole lines: an empty
+    // picture keeps half a line from the row above
+    const { Svg } = $.ui.resolve(e)
+    return (
+      <Box flexDirection="column">
+        <Svg source={GAP_SVG} alt="" width={1} height={GAP_PX} />
+        {band}
+      </Box>
+    )
+  })
+
+  // Whether another mod's row stands above this one shows only once the band's rows have settled: a change draws the
+  // row again
+  on('ui.render', { component: 'AbovePromptList' }, async ($, e, next) => {
+    if (e.surface === 'vscode') {
+      const isNow = e.props.rows.findIndex(row => row.plugin === 'skill-band') > 0
+      if (isBelow.get(e.surface) !== isNow) {
+        isBelow.set(e.surface, isNow)
+        $.ui.invalidate('ui.render')
+      }
+    }
+
+    return next(e)
+  })
+}
+
+// The person's own prompt: typed in Claude Code, sent through Remote Control or by an SDK host such as an editor's
+// extension, or unstamped and not hidden
+function isPersonsPrompt(e: PromptSubmitInput): boolean {
+  const { kind } = e.origin
+  return kind === 'composer' || kind === 'bridge' || kind === 'sdk' || (kind === 'unclassified' && e.isMeta !== true)
+}
+
+// A skill loaded while no turn runs belongs to the turn about to start
+async function add($: EngineInterface, info: SkillInfo, isWorking: boolean) {
+  const latest = await read($, turn)
+  const at = isWorking ? latest : latest + 1
+  // By the full name: a personal docx is another skill than a plugin's
+  await update($, skills, list => {
+    const index = list.findIndex(entry => entry.name === info.name)
+    if (index < 0) {
+      return [...list, { ...info, count: 1, turn: at }]
+    }
+
+    return list.map((entry, i) => (i === index ? { ...entry, ...info, count: entry.count + 1, turn: at } : entry))
+  })
+}
+
+function newRunId(): string {
+  return `run-${Math.random().toString(36).slice(2, 10)}`
+}
+
+async function start($: EngineInterface, info: SkillInfo, agentId: string, state: SkillRun['state'], id: string) {
+  await update($, runs, list => [...list, { ...info, id, agentId, state }])
+}
+
+// What the Skill call answered outweighs the guess by order: the run goes on in that agent, or has ended
+async function settle($: EngineInterface, id: string, agentId: string, isBackground: boolean) {
+  await update($, runs, list =>
+    list.map(run => {
+      if (run.id !== id) {
+        return run
+      }
+
+      const isSameAgent = run.agentId === agentId
+      if (isBackground) {
+        return { ...run, agentId, state: isSameAgent ? run.state : 'running' }
+      }
+
+      return { ...run, agentId, state: isSameAgent && run.state !== 'running' ? run.state : 'done' }
+    }),
+  )
+}
+
+// A run whose agent has ended keeps the outcome it ended with
+async function fail($: EngineInterface, id: string) {
+  await update($, runs, list =>
+    list.map(run => (run.id === id && run.state === 'running' ? { ...run, state: 'failed' as const } : run)),
+  )
+}
+
+async function discard($: EngineInterface, id: string) {
+  await update($, runs, list => list.filter(run => run.id !== id))
+}
+
+// An agent's last turn ends a run that is still running; its notification is the final word
+async function end($: EngineInterface, agentId: string, state: SkillRun['state'], isFinal: boolean) {
+  const ends = (run: SkillRun) => run.agentId === agentId && (run.state === 'running' || isFinal)
+  const list = await read($, runs)
+  if (list.some(run => ends(run) && run.state !== state)) {
+    await update($, runs, all => all.map(run => (ends(run) ? { ...run, state } : run)))
+  }
+}
+
+// The agents a background task's notification names, and how each ended
+function notified(text: string): [string, SkillRun['state']][] {
+  const out: [string, SkillRun['state']][] = []
+  for (const block of text.matchAll(/<task-notification>([\s\S]*?)<\/task-notification>/g)) {
+    const body = block[1] ?? ''
+    const agentId = /<task-id>\s*([^<\s]+)\s*<\/task-id>/.exec(body)?.[1]
+    const state = REPORTED[/<status>\s*([^<\s]+)\s*<\/status>/.exec(body)?.[1] ?? '']
+    if (agentId !== undefined && state !== undefined) {
+      out.push([agentId, state])
+    }
+  }
+
+  return out
+}
+
+async function clearEnded($: EngineInterface) {
+  const list = await read($, runs)
+  if (list.some(run => run.state !== 'running')) {
+    await update($, runs, all => all.filter(run => run.state === 'running'))
+  }
+}
+
+function outcome(e: TurnCompleteInput): SkillRun['state'] {
+  if (e.isAborted || e.reason === 'aborted') {
+    return 'stopped'
+  }
+
+  return e.reason === 'answer' ? 'done' : 'failed'
+}
+
+function describe(e: SkillPromptInput): SkillInfo {
+  const description = e.frontmatter.description
+
+  return {
+    name: e.skill,
+    source: e.source,
+    ...(e.pluginName === undefined ? {} : { pluginName: e.pluginName }),
+    ...(typeof description === 'string' && description.trim() !== ''
+      ? { description: description.replace(/\s+/g, ' ').trim() }
+      : {}),
+  }
+}
+
+async function cache($: EngineInterface): Promise<Record<string, SkillInfo>> {
+  const stored = await $.store.get(STORE_KEY)
+  if (typeof stored !== 'object' || stored === null || Array.isArray(stored)) {
+    return {}
+  }
+
+  const out: Record<string, SkillInfo> = {}
+  for (const [name, value] of Object.entries(stored as Record<string, unknown>)) {
+    const info = value as Partial<SkillInfo> | null
+    if (typeof info?.source === 'string') {
+      out[name] = {
+        name,
+        source: info.source,
+        ...(typeof info.pluginName === 'string' ? { pluginName: info.pluginName } : {}),
+        ...(typeof info.description === 'string' ? { description: info.description } : {}),
+      }
+    }
+  }
+
+  return out
+}
+
+async function remember($: EngineInterface, info: SkillInfo) {
+  const known = await cache($)
+  delete known[info.name]
+  // The newest last, so the oldest go first once the cache is full
+  const kept = [...Object.entries(known), [info.name, info] as const].slice(-STORE_MAX)
+  await $.store.set(STORE_KEY, Object.fromEntries(kept))
+}
+
+// The cache holds what every project's sessions learned, so only the exact name tells
+async function lookup($: EngineInterface, name: string): Promise<SkillInfo> {
+  const bare = name.replace(/^\//, '')
+
+  return (await cache($))[bare] ?? { name: bare, source: 'unknown' }
+}
+
+// The skills a resumed conversation loaded, from its messages: the Skill calls of the main loop and the typed /names
+async function rebuild($: EngineInterface): Promise<SkillEntry[]> {
+  const messages = await $.session.messages()
+  const known = await cache($)
+  const listed = new Map<string, SkillInfo>()
+  try {
+    const { context } = await $.session.usage({ breakdown: 'summary' })
+    for (const skill of context.breakdown?.skills?.skillFrontmatter ?? []) {
+      listed.set(skill.name, {
+        name: skill.name,
+        source: skill.source,
+        ...(skill.pluginName === undefined ? {} : { pluginName: skill.pluginName }),
+      })
+    }
+  } catch {
+    // Without the listing only the skills this machine has seen are told apart from other commands
+  }
+
+  // The session's listing says which skill a name is, and the cache adds the description it learned of that very
+  // skill. A skill the listing no longer has is what the cache knows by its exact name
+  const resolve = (name: string): SkillInfo | null => {
+    const bare = name.replace(/^\//, '')
+    const listing = listed.get(bare) ?? [...listed.values()].find(info => isSame(info.name, bare))
+    if (listing === undefined) {
+      return known[bare] ?? null
+    }
+
+    const learned = known[listing.name]
+    const isLearned =
+      learned?.description !== undefined &&
+      learned.source === listing.source &&
+      learned.pluginName === listing.pluginName
+
+    return isLearned ? { ...listing, description: learned.description } : listing
+  }
+
+  const found: SkillEntry[] = []
+  const bump = (info: SkillInfo) => {
+    const entry = found.find(e => e.name === info.name)
+    if (entry === undefined) {
+      found.push({ ...info, count: 1, turn: 0 })
+    } else {
+      entry.count += 1
+    }
+  }
+
+  // A Skill call's own command row, where the transcript keeps one, is not a second load
+  let called: string[] = []
+  for (const message of messages) {
+    if (message.role === 'assistant') {
+      called = []
+      for (const use of message.toolUses) {
+        if (use.tool !== 'Skill' || use.isError === true) {
+          continue
+        }
+
+        const result = (use.result ?? {}) as { success?: unknown; status?: unknown; commandName?: unknown }
+        if (result.success === false || result.status === 'forked') {
+          continue
+        }
+
+        const name =
+          typeof result.commandName === 'string' && result.commandName !== '' ? result.commandName : use.input.skill
+        if (typeof name === 'string' && name !== '') {
+          called.push(name)
+          bump(resolve(name) ?? { name: name.replace(/^\//, ''), source: 'unknown' })
+        }
+      }
+      continue
+    }
+
+    // A command's own row opens with its tags; the same tags pasted or quoted in a message (a task's report) are none
+    const match = /^\s*<command-(?:name|message)>/.test(message.text)
+      ? /<command-name>\/?([^<\s]+)<\/command-name>/.exec(message.text)
+      : null
+    if (match === null) {
+      continue
+    }
+
+    const name = match[1] ?? ''
+    const index = called.findIndex(c => isSame(c, name))
+    if (index >= 0) {
+      called.splice(index, 1)
+      continue
+    }
+
+    const info = resolve(name)
+    if (info !== null) {
+      bump(info)
+    }
+  }
+
+  return found
+}
+
+// The band's names: the loaded skills, then the runs. A plugin's prefix is left out, unless two names shown would
+// then read alike
+function itemize(loaded: SkillEntry[], started: SkillRun[], latest: number): Item[] {
+  const counts = new Map<string, number>()
+  for (const name of new Set([...loaded, ...started].map(s => s.name))) {
+    counts.set(short(name), (counts.get(short(name)) ?? 0) + 1)
+  }
+  const label = (name: string) => ((counts.get(short(name)) ?? 0) > 1 ? name : short(name))
+
+  const items: Item[] = loaded.map(entry => ({
+    ...info(entry),
+    key: `skill:${entry.name}`,
+    isRun: false,
+    label: label(entry.name),
+    count: entry.count,
+    look: entry.turn >= latest && entry.turn > 0 ? 'fresh' : 'loaded',
+    details: `${origin(entry)}${entry.count > 1 ? `, loaded ${entry.count} times` : ''}`,
+  }))
+
+  return items.concat(
+    started.map(run => ({
+      ...info(run),
+      key: `run:${run.id}`,
+      isRun: true,
+      label: label(run.name),
+      count: 1,
+      look: run.state,
+      details: `${origin(run)}, ${MARKS[run.state].words}`,
+    })),
+  )
+}
+
+function info(skill: SkillInfo): SkillInfo {
+  return {
+    name: skill.name,
+    source: skill.source,
+    ...(skill.pluginName === undefined ? {} : { pluginName: skill.pluginName }),
+    ...(skill.description === undefined ? {} : { description: skill.description }),
+  }
+}
+
+function origin(skill: SkillInfo): string {
+  return skill.source === 'plugin'
+    ? `skill of the plugin ${skill.pluginName ?? 'unknown'}`
+    : (ORIGINS[skill.source] ?? `skill (${skill.source})`)
+}
+
+function summary(item: Item): string {
+  const description = item.description === undefined ? '' : `: ${item.description}`
+
+  return `${item.name} (${item.details})${description}`
+}
+
+// One pill: filled while its skill is fresh, tinted with an outline afterwards; a run's outline is dashed and moves
+// while it runs, and an ended run's fades behind its outcome. Its title is the tooltip, and it brightens under the
+// pointer, where the picture is drawn interactive
+function pill(item: Item): { source: string; width: number } {
+  const mark = item.isRun ? MARKS[item.look as SkillRun['state']] : undefined
+  const text = item.count > 1 ? `${item.label} ×${item.count}` : item.label
+  const chars = [...text].length + (mark === undefined ? 0 : 2)
+  const width = Math.ceil(chars * PILL_CHAR_W + 2 * PILL_PAD)
+  const color = HEX[item.source] ?? HEX_OTHER
+  const r = PILL_H / 2
+  const outline = `x="0.5" y="${PILL_MARGIN + 0.5}" width="${width - 1}" height="${PILL_H - 1}" rx="${r - 0.5}"`
+  let shape: string
+  let ink = color
+  let style = ''
+
+  if (item.look === 'fresh') {
+    shape = `<rect y="${PILL_MARGIN}" width="${width}" height="${PILL_H}" rx="${r}" fill="${color}"/>`
+    ink = '#ffffff'
+    style = ' font-weight="600"'
+  } else if (item.look === 'loaded') {
+    shape = `<rect ${outline} fill="${color}" fill-opacity="0.16" stroke="${color}" stroke-opacity="0.7"/>`
+  } else if (item.look === 'running') {
+    shape =
+      `<rect ${outline} fill="${color}" fill-opacity="0.08" stroke="${color}" stroke-dasharray="4 3">` +
+      `<animate attributeName="stroke-dashoffset" from="0" to="-7" dur="0.7s" repeatCount="indefinite"/></rect>`
+    style = ' font-style="italic"'
+  } else {
+    shape = `<rect ${outline} fill="none" stroke="${color}" stroke-opacity="0.35"/>`
+    style = ' fill-opacity="0.7"'
+  }
+
+  const lead = mark === undefined ? '' : `<tspan fill="${mark.hex ?? color}">${mark.glyph}</tspan> `
+  const source =
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${PILL_BOX_H}" ` +
+    `viewBox="0 0 ${width} ${PILL_BOX_H}">` +
+    `<title>${escapeXml(summary(item))}</title>${PILL_STYLE}` +
+    shape +
+    `<text x="${width / 2}" y="${PILL_BOX_H / 2}" text-anchor="middle" dominant-baseline="central" ` +
+    `font-family="${PILL_FONTS}" ` +
+    `font-size="${PILL_FONT}"${style} fill="${ink}">${lead}${escapeXml(text)}</text></svg>`
+
+  return { source, width }
+}
+
+function escapeXml(text: string): string {
+  return text.replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`)
+}
+
+function short(name: string): string {
+  const bare = name.replace(/^\//, '')
+
+  return bare.slice(bare.lastIndexOf(':') + 1)
+}
+
+// Two names of one skill: alike, or alike past a plugin's prefix that only one of them carries
+function isSame(a: string, b: string): boolean {
+  const x = a.replace(/^\//, '')
+  const y = b.replace(/^\//, '')
+  if (x === y) {
+    return true
+  }
+
+  return !(x.includes(':') && y.includes(':')) && short(x) === short(y)
+}
