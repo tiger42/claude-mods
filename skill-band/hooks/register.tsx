@@ -434,8 +434,6 @@ export const register: Register = (on, options) => {
     // Until then an organization's preset decides, and the row shows where there is none
     const isChosen = (await $.store.get(CHOSEN_KEY).catch(() => undefined)) === true
     await update($, isShown, () => options.isShown !== false && (isChosen || options.isShownByDefault !== false))
-    // The setting's line in /config tells whether the preset hides the row
-    $.ui.invalidate('config.describe')
     // Without the command the setting is still in /config. It waits for a turn to end: the setting's change reloads
     // the module
     await $.command
@@ -465,24 +463,9 @@ export const register: Register = (on, options) => {
     const result = await next(e)
     if (isPersons && result.deny === undefined) {
       await update($, isShown, () => result.value !== false).catch(() => undefined)
-      $.ui.invalidate('config.describe')
     }
 
     return result
-  })
-
-  // While an organization's preset hides the row, the setting still reads on: its line in /config tells how to show it
-  on('config.describe', { key: 'skill-band.isShown' }, async ($, e, next) => {
-    const described = await next(e)
-    const isChosen = (await $.store.get(CHOSEN_KEY).catch(() => undefined)) === true
-    if (options.isShownByDefault !== false || options.isShown === false || isChosen) {
-      return described
-    }
-
-    const hint = 'Your organization starts the row hidden: /skill-band on shows it.'
-    const description = described.description === undefined ? hint : `${described.description} ${hint}`
-
-    return { ...described, description }
   })
 
   // The preset is for an organization's managed settings, not a choice of the person's: /config leaves it out
@@ -612,7 +595,6 @@ async function setShown($: EngineInterface, args: string): Promise<CommandRunRes
     return { text: `Could not change the setting: ${reason}`, isTextDisplayOnly: true }
   }
   await update($, isShown, () => value)
-  $.ui.invalidate('config.describe')
 
   return {
     text: value ? 'Skill band shown.' : 'Skill band hidden in every session; /skill-band on shows it again.',

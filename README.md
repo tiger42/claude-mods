@@ -152,7 +152,7 @@ To have skill-band and usage-band start hidden, add `isShownByDefault` to the sa
 }
 ```
 
-A row then starts hidden for everyone who hasn't switched it yet. `/skill-band on` or `/usage-band on` shows it, and that holds in every later session on that computer; until then the setting in `/config` reads on, and its line there says how to show the row. `/config` doesn't list `isShownByDefault` itself. Don't set `isShown` here instead: a value from the managed settings outranks the person's own, so the row would stay hidden for everyone.
+A row then starts hidden for everyone who hasn't switched it yet. `/skill-band on` or `/usage-band on` shows it, and that holds in every later session on that computer; until then the setting in `/config` reads on all the same. `/config` doesn't list `isShownByDefault` itself. Don't set `isShown` here instead: a value from the managed settings outranks the person's own, so the row would stay hidden for everyone.
 
 On a computer that also has a mod from another marketplace, Claude Code loads the organization's copy and leaves out the other one; disable that one too, so it's clear which version runs.
 

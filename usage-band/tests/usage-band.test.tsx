@@ -395,7 +395,6 @@ function described($: Engine, key = 'usage-band.isShown') {
   return $.config.describe({
     key,
     label: 'Show the usage band',
-    description: 'Off hides the bars.',
     isHidden: false,
     provider: { plugin: 'usage-band', tier: 'user' },
   })
@@ -442,20 +441,8 @@ for (const stored of [undefined, { isChosen: true }]) {
     await measured($, on, stored)
 
     expect(await isDrawn($)).toBe(false)
-    // An off needs no hint in /config: the setting reads off
-    expect((await described($)).description).toBe('Off hides the bars.')
   })
 }
-
-test('/config tells how to show bars the preset hides', PRESET_HIDDEN, async ($, on) => {
-  await measured($, on)
-  expect((await described($)).description).toBe(
-    'Off hides the bars. Your organization starts the bars hidden: /usage-band on shows them.',
-  )
-
-  await $.command.run({ ...TYPED, command: 'usage-band', args: 'on' })
-  expect((await described($)).description).toBe('Off hides the bars.')
-})
 
 test('/config leaves the preset out and shows the setting', async ($, on) => {
   await measured($, on)
@@ -463,6 +450,4 @@ test('/config leaves the preset out and shows the setting', async ($, on) => {
   expect((await described($, 'usage-band.isShownByDefault')).isHidden).toBe(true)
   const setting = await described($)
   expect(setting.isHidden).toBe(false)
-  // Without a preset the line stays as it is
-  expect(setting.description).toBe('Off hides the bars.')
 })

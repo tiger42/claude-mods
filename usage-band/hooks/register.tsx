@@ -96,8 +96,6 @@ export const register: Register = (on, options) => {
     // Until then an organization's preset decides, and the bars show where there is none
     const isChosen = (await $.store.get(CHOSEN_KEY).catch(() => undefined)) === true
     await update($, isShown, () => options.isShown !== false && (isChosen || options.isShownByDefault !== false))
-    // The setting's line in /config tells whether the preset hides the bars
-    $.ui.invalidate('config.describe')
     await sync($)
     // Without the command the setting is still in /config. It waits for a turn to end: the setting's change reloads
     // the module
@@ -127,25 +125,9 @@ export const register: Register = (on, options) => {
     const result = await next(e)
     if (isPersons && result.deny === undefined) {
       await update($, isShown, () => result.value !== false).catch(() => undefined)
-      $.ui.invalidate('config.describe')
     }
 
     return result
-  })
-
-  // While an organization's preset hides the bars, the setting still reads on: its line in /config tells how to show
-  // them
-  on('config.describe', { key: 'usage-band.isShown' }, async ($, e, next) => {
-    const described = await next(e)
-    const isChosen = (await $.store.get(CHOSEN_KEY).catch(() => undefined)) === true
-    if (options.isShownByDefault !== false || options.isShown === false || isChosen) {
-      return described
-    }
-
-    const hint = 'Your organization starts the bars hidden: /usage-band on shows them.'
-    const description = described.description === undefined ? hint : `${described.description} ${hint}`
-
-    return { ...described, description }
   })
 
   // The preset is for an organization's managed settings, not a choice of the person's: /config leaves it out
@@ -568,7 +550,6 @@ async function setShown($: EngineInterface, args: string): Promise<CommandRunRes
     return { text: `Could not change the setting: ${reason}`, isTextDisplayOnly: true }
   }
   await update($, isShown, () => value)
-  $.ui.invalidate('config.describe')
 
   return {
     text: value ? 'Usage band shown.' : 'Usage band hidden in every session; /usage-band on shows it again.',

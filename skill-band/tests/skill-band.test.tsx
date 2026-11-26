@@ -946,7 +946,6 @@ function described($: Engine, key = 'skill-band.isShown') {
   return $.config.describe({
     key,
     label: 'Show the skill band',
-    description: 'Off hides the row.',
     isHidden: false,
     provider: { plugin: 'skill-band', tier: 'user' },
   })
@@ -1002,21 +1001,8 @@ for (const stored of [undefined, { isChosen: true }]) {
     await turn($, 't1', () => $.tool.call({ tool: 'Skill', skill: 'commit' }))
 
     expect(await isDrawn($)).toBe(false)
-    // An off needs no hint in /config: the setting reads off
-    expect((await described($)).description).toBe('Off hides the row.')
   })
 }
-
-test('/config tells how to show a row the preset hides', PRESET_HIDDEN, async ($, on) => {
-  beneath($, on)
-  await $.session.start(START)
-  expect((await described($)).description).toBe(
-    'Off hides the row. Your organization starts the row hidden: /skill-band on shows it.',
-  )
-
-  await $.command.run({ ...TYPED, command: 'skill-band', args: 'on' })
-  expect((await described($)).description).toBe('Off hides the row.')
-})
 
 test('/config leaves the preset out and shows the setting', async ($, on) => {
   beneath($, on)
@@ -1025,8 +1011,6 @@ test('/config leaves the preset out and shows the setting', async ($, on) => {
   expect((await described($, 'skill-band.isShownByDefault')).isHidden).toBe(true)
   const setting = await described($)
   expect(setting.isHidden).toBe(false)
-  // Without a preset the line stays as it is
-  expect(setting.description).toBe('Off hides the row.')
 })
 
 test('a resumed conversation leaves out the skills that ran in an agent of their own', async ($, on) => {
