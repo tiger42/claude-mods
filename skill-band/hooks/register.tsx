@@ -21,6 +21,8 @@ const runs = atom({ plugin: 'skill-band', key: 'runs' } as const, [])
 const isShown = atom({ plugin: 'skill-band', key: 'isShown' } as const, true)
 // Whether a turn of the main loop runs, kept where a reload of the module leaves it
 const working = atom({ plugin: 'skill-band', key: 'isWorking' } as const, false)
+// The session id whose conversation the band shows, so a reload keeps the band and another conversation rebuilds it
+const conversation = atom({ plugin: 'skill-band', key: 'conversation' } as const, '')
 
 // What every session learns about a skill, kept across sessions: a resumed conversation names its skills only
 const STORE_KEY = 'info'
@@ -30,6 +32,9 @@ const STORE_MAX = 300
 const CLAIM_MS = 2000
 // The skills preloaded into a subagent are expanded right after its first turn has started
 const PRELOAD_MS = 2000
+// After a resume the session takes the other conversation's id a moment later: looked for this often, this long
+const FOLLOW_MS = 100
+const FOLLOW_TRIES = 50
 
 // Text colors on the terminal: the theme's keys, so they suit a light and a dark theme alike, each a hue of its own
 const THEME: Record<string, string> = {
@@ -102,8 +107,16 @@ type Look = 'fresh' | 'loaded' | SkillRun['state']
 // One name in the band, loaded or run
 type Item = SkillInfo & { key: string; isRun: boolean; label: string; count: number; look: Look; details: string }
 
-// A Skill call of the main loop in flight: the skill its expansion reported, and the run started for it
-type Call = { name: string; info: SkillInfo | null; run: string | null }
+// A Skill call of the main loop in flight: the skill its expansion reported, what the session's listing told of it
+// where no expansion is heard, and the run started for it
+type Call = { name: string; info: SkillInfo | null; guess?: SkillInfo; run: string | null }
+
+// A command typed as /name, with the count of the main loop's turns when it was typed
+type Typed = { name: string; turn: number }
+
+// What a look at the session's conversation found: the band's own, another one taken up, or one with nothing written
+// yet
+type Adopted = 'same' | 'taken' | 'empty'
 
 // An expansion that may be a forking skill's, until the next agent shows whether it was: a Skill call's, or a
 // loose one (typed) with the time it came
@@ -125,7 +138,10 @@ export const register: Register = (on, options) => {
   let spawnedAt = Number.NEGATIVE_INFINITY
   // The commands typed as /name, waiting for their expansion in the order they came: one typed over a running turn
   // expands once that turn has ended
-  const typed: { name: string }[] = []
+  const typed: Typed[] = []
+  // Whether this plugin hears skill.prompt. An organization's policy plugin (sec-default, on Team and Enterprise
+  // plans) sends it on past the plugins a person installs, and then the band learns of a skill by other ways
+  let hearsExpansions = false
   // The writes of the skill cache, one after another
   let saving: Promise<unknown> = Promise.resolve()
   // Per surface, whether another mod's row stands above this one in the band
@@ -157,7 +173,7 @@ export const register: Register = (on, options) => {
     if (isPersons && e.turnId === undefined) {
       typed.length = 0
     }
-    const mine = e.command === undefined ? undefined : { name: e.command.name }
+    const mine = e.command === undefined ? undefined : { name: e.command.name, turn: await read($, turn) }
     if (mine !== undefined) {
       typed.push(mine)
     }
@@ -185,6 +201,8 @@ export const register: Register = (on, options) => {
     try {
       if (e.agentId === undefined) {
         dropLoose()
+        // A conversation the session took up unseen (a resume picked at the start) shows from its first turn on
+        await adopt($).catch(() => undefined)
         await update($, working, () => true).catch(() => undefined)
         await update($, turn, n => n + 1)
       } else if (!agents.has(e.agentId)) {
@@ -217,6 +235,13 @@ export const register: Register = (on, options) => {
 
   on('turn.complete', async ($, e, next) => {
     if (e.agentId === undefined) {
+      // Before the turn is over, so a typed skill counts as the latest turn's
+      if (!hearsExpansions) {
+        const loaded = await loadTyped($, typed).catch(() => [])
+        for (const info of loaded) {
+          saving = saving.then(() => remember($, info, false)).catch(() => undefined)
+        }
+      }
       await update($, working, () => false).catch(() => undefined)
     } else {
       await end($, e.agentId, outcome(e), false).catch(() => undefined)
@@ -248,6 +273,7 @@ export const register: Register = (on, options) => {
 
   // Every expansion: the main loop's Skill calls, a typed /name, and the skills a subagent is given or loads
   on('skill.prompt', async ($, e, next) => {
+    hearsExpansions = true
     const result = await next(e)
     const info = describe(e)
 
@@ -266,7 +292,13 @@ export const register: Register = (on, options) => {
       const index = typed.findIndex(t => isSame(t.name, e.skill))
       if (call !== undefined) {
         call.info = info
-        if (mayFork) {
+        // The guess the call made before any expansion was heard gives way to what this one tells
+        const own = candidates.findIndex(c => c.call === call)
+        if (own >= 0 && mayFork) {
+          candidates[own] = { info, call }
+        } else if (own >= 0) {
+          candidates.splice(own, 1)
+        } else if (mayFork) {
           candidates.push({ info, call })
         }
       } else if (subagentCalls.some(name => isSame(name, e.skill))) {
@@ -309,6 +341,20 @@ export const register: Register = (on, options) => {
 
     const call: Call = { name: e.skill, info: null, run: null }
     calls.add(call)
+    if (!hearsExpansions) {
+      // No expansion may come to tell which skill this is and whether it forks: the session's listing tells the one,
+      // and a skill this machine has not seen loaded inline is taken for a fork until the call answers
+      try {
+        const guess = await lookup($, e.skill)
+        const cached = (await cache($))[guess.name]
+        call.guess = guess
+        if (cached === undefined || cached.isFork === true) {
+          candidates.push({ info: guess, call })
+        }
+      } catch {
+        // The call's answer tells the band
+      }
+    }
     const ran = await next(e).catch(async (error: unknown) => {
       release(call)
       // A call that broke off takes its run with it
@@ -328,7 +374,7 @@ export const register: Register = (on, options) => {
         const isBackground = ran.result.background === true
         const isFailed = ran.result.success === false
         agents.add(agentId)
-        const info = call.info ?? (await lookup($, ran.result.commandName || e.skill))
+        const info = call.info ?? call.guess ?? (await lookup($, ran.result.commandName || e.skill))
         if (info.source !== 'unknown') {
           saving = saving.then(() => remember($, info, true)).catch(() => undefined)
         }
@@ -343,7 +389,7 @@ export const register: Register = (on, options) => {
         if (call.run !== null) {
           await discard($, call.run)
         }
-        const info = call.info ?? (await lookup($, ran.result.commandName || e.skill))
+        const info = call.info ?? call.guess ?? (await lookup($, ran.result.commandName || e.skill))
         if (info.source !== 'unknown') {
           saving = saving.then(() => remember($, info, false)).catch(() => undefined)
         }
@@ -358,23 +404,22 @@ export const register: Register = (on, options) => {
     return ran
   })
 
-  on('classic.SessionStart', async ($, e, next) => {
-    try {
-      if (e.source === 'clear' || e.source === 'resume') {
+  // A /clear or a resume ends the conversation the band shows; the process goes on under another session id. The
+  // engine's own event, which an organization's policy plugin leaves to every plugin, unlike classic.SessionStart
+  on('session.end', async ($, e, next) => {
+    if (e.reason === 'clear' || e.reason === 'resume') {
+      try {
         typed.length = 0
         candidates.length = 0
+        await update($, conversation, () => e.sessionId)
         await update($, runs, () => [])
-      }
-
-      if (e.source === 'clear') {
         await update($, skills, () => [])
-      } else if (e.source === 'resume') {
-        // A row left empty, rather than the previous conversation's, should its messages not be read
-        const found = await rebuild($).catch(() => [])
-        await update($, skills, () => found)
+        if (e.reason === 'resume') {
+          follow($)
+        }
+      } catch {
+        // A band left as it was is no reason to hold up the session
       }
-    } catch {
-      // A band left as it was is no reason to hold up the session
     }
 
     return next(e)
@@ -392,6 +437,9 @@ export const register: Register = (on, options) => {
         argumentHint: 'on|off',
       })
       .catch(() => undefined)
+    // A session started on a conversation that has messages (--resume, --continue) shows the skills it loaded. A
+    // reload keeps the band, its conversation being the same
+    await adopt($).catch(() => undefined)
 
     return next(e)
   })
@@ -528,6 +576,63 @@ async function setShown($: EngineInterface, args: string): Promise<CommandRunRes
 function isPersonsPrompt(e: PromptSubmitInput): boolean {
   const { kind } = e.origin
   return kind === 'composer' || kind === 'bridge' || kind === 'sdk' || (kind === 'unclassified' && e.isMeta !== true)
+}
+
+// Takes up the conversation the session runs now: the skills its transcript loaded join those this process saw.
+// While it has no messages yet a later look takes it up
+async function adopt($: EngineInterface): Promise<Adopted> {
+  const id = await $.session.id()
+  if (id === (await read($, conversation))) {
+    return 'same'
+  }
+
+  // A row left as this process saw it, should its messages not be read
+  const found = await rebuild($).catch(() => [])
+  if (found === null) {
+    return 'empty'
+  }
+  await update($, conversation, () => id)
+  await update($, skills, list => merge(found, list))
+
+  return 'taken'
+}
+
+// After a resume, looks until the session runs under the resumed conversation's id; the next turn looks too
+function follow($: EngineInterface, tries = 0) {
+  $.clock.after(FOLLOW_MS, () => {
+    adopt($)
+      .then(found => {
+        if (found !== 'taken' && tries + 1 < FOLLOW_TRIES) {
+          follow($, tries + 1)
+        }
+      })
+      .catch(() => undefined)
+  })
+}
+
+// Where no expansion is heard, a skill typed as /name counts once a turn that started after it has ended: it
+// expanded in that turn. A command the session lists as no skill is left out. Returns the skills it added
+async function loadTyped($: EngineInterface, typed: Typed[]): Promise<SkillInfo[]> {
+  const latest = await read($, turn)
+  const due = typed.filter(t => t.turn < latest)
+  if (due.length === 0) {
+    return []
+  }
+
+  for (const t of due) {
+    typed.splice(typed.indexOf(t), 1)
+  }
+  const resolve = await resolver($)
+  const loaded: SkillInfo[] = []
+  for (const t of due) {
+    const info = resolve(t.name)
+    if (info !== null) {
+      await add($, info)
+      loaded.push(info)
+    }
+  }
+
+  return loaded
 }
 
 // A skill loaded while no turn runs belongs to the turn about to start
@@ -672,17 +777,17 @@ async function remember($: EngineInterface, skill: SkillInfo, isFork?: boolean) 
   await $.store.set(STORE_KEY, Object.fromEntries(kept))
 }
 
-// The cache holds what every project's sessions learned, so only the exact name tells
+// A Skill call's skill, where no expansion told what it is
 async function lookup($: EngineInterface, name: string): Promise<SkillInfo> {
   const bare = name.replace(/^\//, '')
-  const cached = (await cache($))[bare]
 
-  return cached === undefined ? { name: bare, source: 'unknown' } : info(cached)
+  return (await resolver($))(bare) ?? { name: bare, source: 'unknown' }
 }
 
-// The skills a resumed conversation loaded, from its messages: the Skill calls of the main loop and the typed /names
-async function rebuild($: EngineInterface): Promise<SkillEntry[]> {
-  const messages = await $.session.messages()
+// Which skill a name is: the session's listing says, and the cache adds the description it learned of that very
+// skill, else the line the typeahead shows for it. A skill the listing does not have is what the cache knows by its
+// exact name, as the cache holds what every project's sessions learned; null for a name that is no skill
+async function resolver($: EngineInterface): Promise<(name: string) => SkillInfo | null> {
   const known = await cache($)
   const listed = new Map<string, SkillInfo>()
   try {
@@ -697,10 +802,19 @@ async function rebuild($: EngineInterface): Promise<SkillEntry[]> {
   } catch {
     // Without the listing only the skills this machine has seen are told apart from other commands
   }
+  const lines = new Map<string, string>()
+  try {
+    for (const command of await $.command.list()) {
+      const line = command.description.replace(/\s+/g, ' ').trim()
+      if (line !== '') {
+        lines.set(command.name, line)
+      }
+    }
+  } catch {
+    // A skill this machine has not learned goes without a description
+  }
 
-  // The session's listing says which skill a name is, and the cache adds the description it learned of that very
-  // skill. A skill the listing no longer has is what the cache knows by its exact name
-  const resolve = (name: string): SkillInfo | null => {
+  return name => {
     const bare = name.replace(/^\//, '')
     const listing = listed.get(bare) ?? [...listed.values()].find(skill => isSame(skill.name, bare))
     if (listing === undefined) {
@@ -714,9 +828,33 @@ async function rebuild($: EngineInterface): Promise<SkillEntry[]> {
       learned?.description !== undefined &&
       learned.source === listing.source &&
       learned.pluginName === listing.pluginName
+    const description = isLearned ? learned.description : (lines.get(listing.name) ?? lines.get(bare))
 
-    return isLearned ? { ...listing, description: learned.description } : listing
+    return description === undefined ? listing : { ...listing, description }
   }
+}
+
+// The transcript's skills, then those this process saw that it does not hold; a skill in both keeps what this
+// process saw, with the higher count
+function merge(found: SkillEntry[], list: SkillEntry[]): SkillEntry[] {
+  const out = found.map(entry => {
+    const seen = list.find(e => e.name === entry.name)
+
+    return seen === undefined ? entry : { ...entry, ...seen, count: Math.max(entry.count, seen.count) }
+  })
+
+  return out.concat(list.filter(entry => !found.some(f => f.name === entry.name)))
+}
+
+// The skills a conversation loaded, from its messages: the Skill calls of the main loop and the typed /names; null
+// while it has none
+async function rebuild($: EngineInterface): Promise<SkillEntry[] | null> {
+  const messages = await $.session.messages()
+  if (messages.length === 0) {
+    return null
+  }
+  const known = await cache($)
+  const resolve = await resolver($)
 
   const found: SkillEntry[] = []
   const bump = (info: SkillInfo) => {

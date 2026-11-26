@@ -34,6 +34,8 @@ declare module 'claude-code' {
       isShown: boolean
       // Whether a turn of the main loop runs: a skill loaded meanwhile belongs to it
       isWorking: boolean
+      // The session id whose conversation the band shows; empty until the band has taken one up
+      conversation: string
     }
   }
 }

@@ -65,6 +65,8 @@ A compaction leaves the row as it is. Claude Code stacks the row with the other 
 
 `/skill-band off` hides the row in every session until `/skill-band on`; `/skill-band` alone switches it. The skills are still counted while it's hidden, so it comes back up to date. The same switch is the plugin's option in `/config`.
 
+In a Team or Enterprise organization, Claude Code's built-in security plugin keeps some events from the mods a person installs, and says so once per session (`its skill.prompt hook was skipped`). A skill typed as `/name` then shows only once its turn is done, and one typed that runs in an agent of its own doesn't show; an admin can lift this, see [In an organization](#in-an-organization).
+
 ### usage-band
 
 Band above the prompt showing the 5-hour and weekly rate limits of a Claude subscription, with a countdown to each reset and a forecast at the current rate. Shows nothing for API-key accounts, which have no rate-limit windows.
@@ -91,7 +93,7 @@ Draws in the terminal, in the Desktop app's Code tab and in the VS Code extensio
 
 ## Install
 
-There are two ways. If a computer has a mod both ways, Claude Code loads the command-line copy and leaves out the one from your account.
+There are two ways for yourself, and an organization's admin can [turn mods on for every member](#in-an-organization). If a computer has a mod both of your ways, Claude Code loads the command-line copy and leaves out the one from your account.
 
 ### In the Claude app
 
@@ -112,6 +114,22 @@ claude plugin disable <mod>@tiger42    # turn it off again
 Add `--scope project` to the install to record the mod in the current repository's `.claude/settings.json`, so it's on for others working there once they install it too. Run `/reload-plugins` to load a mod into a terminal session that is already open.
 
 To update, run `claude plugin marketplace update tiger42`, then `claude plugin update <mod>@tiger42`, and start a new session. Or let Claude Code do it: in `/plugin` in the terminal, go to **Marketplaces**, select `tiger42` and choose **Enable auto-update**.
+
+### In an organization
+
+An admin of a Team or Enterprise organization can turn mods on for every member in the organization's managed settings: Claude Code's managed settings in the admin settings on claude.ai, or a `managed-settings.json` on the machine. The marketplace has to come from a repository there, not from a local folder:
+
+```json
+{
+  "extraKnownMarketplaces": {
+    "tiger42": { "source": { "source": "github", "repo": "tiger42/claude-mods" } }
+  },
+  "enabledPlugins": { "skill-band@tiger42": true },
+  "appendPlugins": ["skill-band@tiger42"]
+}
+```
+
+`appendPlugins` seats skill-band in the tier the built-in security plugin hands its events on to, so it sees every skill as it does outside an organization. Without it the mod runs ahead of the person's own mods but still behind the security plugin, which does the other mods here no harm. Leave the security plugin in place: setting `prependPlugins` without it turns it off for the whole organization! Members can't set either key in their own settings; Claude Code ignores them there. On a computer that also has the mod from another marketplace, disable that copy, so only one runs.
 
 ## Development
 
