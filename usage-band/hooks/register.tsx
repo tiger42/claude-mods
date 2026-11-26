@@ -13,6 +13,9 @@ const STORE_KEY = 'reading'
 // Whether the person has switched the bars themselves, kept across sessions: until then an organization's preset
 // decides whether they show
 const CHOSEN_KEY = 'isChosen'
+// The person's choice where /config has no row for the setting, as in some sessions of a mod an organization's
+// managed settings enable: the store keeps it in the setting's place, across sessions
+const CHOICE_KEY = 'isShownChoice'
 
 const MINUTE = 60_000
 const HOUR = 60 * MINUTE
@@ -91,11 +94,18 @@ const turns = new Set<string>()
 
 export const register: Register = (on, options) => {
   on('session.start', async ($, e, next) => {
-    // A change of the setting reloads the module, and each load starts here. The setting reads on until it is
-    // switched, so only an off is surely the person's; their on holds once they have switched the bars themselves.
-    // Until then an organization's preset decides, and the bars show where there is none
+    // A change of the setting reloads the module, and each load starts here. Where /config has no row for the
+    // setting, a choice the store keeps stands in for it. The setting reads on until it is switched, so only an off
+    // is surely the person's; their on holds once they have switched the bars themselves. Until then an
+    // organization's preset decides, and the bars show where there is none
     const isChosen = (await $.store.get(CHOSEN_KEY).catch(() => undefined)) === true
-    await update($, isShown, () => options.isShown !== false && (isChosen || options.isShownByDefault !== false))
+    const kept = await $.store.get(CHOICE_KEY).catch(() => undefined)
+    const standing = typeof kept === 'boolean' && (await standsIn($)) ? kept : undefined
+    await update(
+      $,
+      isShown,
+      () => standing ?? (options.isShown !== false && (isChosen || options.isShownByDefault !== false)),
+    )
     await sync($)
     // Without the command the setting is still in /config. It waits for a turn to end: the setting's change reloads
     // the module
@@ -114,17 +124,26 @@ export const register: Register = (on, options) => {
 
   on('command.run', { command: 'usage-band' }, ($, e) => setShown($, e.args))
 
-  // A switch in /config is the person's choice as much as the command, sent over Remote Control too, as the person's
-  // own hand. It counts before the setting is written, since the write may reload the module in this session or
-  // another one. A value the setting already holds reloads nothing, so the bars follow it here
+  // A switch in /config is the person's choice as much as the command: from the menu, or sent over Remote Control, as
+  // the person's own hand. The setting then holds it again, in place of a choice the store kept. Both count before the
+  // setting is written, since the write may reload the module in this session or another one; a change that does not
+  // come through puts them back. A value the setting already holds reloads nothing, so the bars follow it here
   on('config.set', { key: 'usage-band.isShown' }, async ($, e, next) => {
-    const isPersons = e.origin.kind !== 'plugin'
-    if (isPersons) {
-      await $.store.set(CHOSEN_KEY, true).catch(() => undefined)
+    if (e.origin?.kind !== 'composer' && e.origin?.kind !== 'bridge') {
+      return next(e)
     }
-    const result = await next(e)
-    if (isPersons && result.deny === undefined) {
+
+    const wasChosen = (await $.store.get(CHOSEN_KEY).catch(() => undefined)) === true
+    await $.store.set(CHOSEN_KEY, true).catch(() => undefined)
+    const kept = await keep($, undefined)
+    const result = await next(e).catch(async (error: unknown) => {
+      await restore($, wasChosen, kept)
+      throw error
+    })
+    if (result.deny === undefined) {
       await update($, isShown, () => result.value !== false).catch(() => undefined)
+    } else {
+      await restore($, wasChosen, kept)
     }
 
     return result
@@ -525,7 +544,7 @@ function base64(bytes: Uint8Array): string {
 }
 
 // /usage-band on or off, or alone to switch. The choice lives in the plugin's settings, where /config shows it too,
-// and holds in every session
+// and holds in every session. Where /config has no row for the setting, the store keeps the choice in its place
 async function setShown($: EngineInterface, args: string): Promise<CommandRunResult> {
   const word = args.trim().toLowerCase()
   if (word !== '' && word !== 'on' && word !== 'off') {
@@ -533,26 +552,100 @@ async function setShown($: EngineInterface, args: string): Promise<CommandRunRes
   }
 
   const asked = word === '' ? !(await read($, isShown)) : word === 'on'
-  // From now on the person's choice holds over an organization's preset. It counts before the setting is written,
-  // since the write may reload the module in this session or another one
+  // From now on the person's choice holds over an organization's preset, and the setting holds it in place of a
+  // choice the store kept. Both count before the setting is written, since the write may reload the module in this
+  // session or another one; a change that does not come through puts them back
+  const wasChosen = (await $.store.get(CHOSEN_KEY).catch(() => undefined)) === true
   await $.store.set(CHOSEN_KEY, true).catch(() => undefined)
+  const kept = await keep($, undefined)
   let value: boolean
+  let isKept = false
   try {
     // Another plugin's hook may write another value than the one asked for
     const set = await $.config.set({ key: 'usage-band.isShown', value: asked })
     if (set.deny !== undefined) {
+      await restore($, wasChosen, kept)
+
       return { text: `Could not change the setting: ${set.deny}`, isTextDisplayOnly: true }
     }
     value = set.value !== false
   } catch (error: unknown) {
-    const reason = error instanceof Error ? error.message : String(error)
+    // The call rejects where /config has no row for the setting, and the store then keeps the choice in its place.
+    // A value the organization's managed settings pin is no choice of the person's, and any other failure is told
+    const pin = await pinned($)
+    if (pin !== undefined || (await hasRow($)) !== false) {
+      await restore($, wasChosen, kept)
+      const reason =
+        pin !== undefined
+          ? "your organization's managed settings set it"
+          : error instanceof Error
+            ? error.message
+            : String(error)
 
-    return { text: `Could not change the setting: ${reason}`, isTextDisplayOnly: true }
+      return { text: `Could not change the setting: ${reason}`, isTextDisplayOnly: true }
+    }
+    await keep($, asked)
+    value = asked
+    isKept = true
   }
   await update($, isShown, () => value)
 
+  const said = value ? 'Usage band shown.' : 'Usage band hidden in every session; /usage-band on shows it again.'
   return {
-    text: value ? 'Usage band shown.' : 'Usage band hidden in every session; /usage-band on shows it again.',
+    text: isKept ? `${said} /config has no row for it here, so usage-band keeps the choice itself.` : said,
     isTextDisplayOnly: true,
   }
+}
+
+// Puts a choice in the setting's place, or none, and returns the one the store kept before
+async function keep($: EngineInterface, choice: boolean | undefined): Promise<boolean | undefined> {
+  const before = await $.store.get(CHOICE_KEY).catch(() => undefined)
+  await (choice === undefined ? $.store.delete(CHOICE_KEY) : $.store.set(CHOICE_KEY, choice)).catch(() => undefined)
+
+  return typeof before === 'boolean' ? before : undefined
+}
+
+// Puts back what the store held before a change that did not come through: whether the person had switched the bars,
+// and the choice kept in the setting's place
+async function restore($: EngineInterface, wasChosen: boolean, kept: boolean | undefined) {
+  if (!wasChosen) {
+    await $.store.delete(CHOSEN_KEY).catch(() => undefined)
+  }
+  await keep($, kept)
+}
+
+// Whether a choice the store keeps stands in for the setting: /config has no row for it, and the organization's
+// managed settings pin no value for it
+async function standsIn($: EngineInterface): Promise<boolean> {
+  return (await hasRow($)) === false && (await pinned($)) === undefined
+}
+
+// Whether /config has a row for the setting, which Claude Code leaves out in some sessions of a mod an organization's
+// managed settings enable; undefined where the rows cannot be listed
+async function hasRow($: EngineInterface): Promise<boolean | undefined> {
+  try {
+    return (await $.config.list()).some(row => row.key === 'usage-band.isShown')
+  } catch {
+    return undefined
+  }
+}
+
+// The value the organization's managed settings pin the setting to, under whichever marketplace the mod comes from
+async function pinned($: EngineInterface): Promise<boolean | undefined> {
+  try {
+    const configs = await $.settings.read({ key: 'pluginConfigs', source: 'policy' })
+    if (typeof configs !== 'object' || configs === null) {
+      return undefined
+    }
+    for (const [id, config] of Object.entries(configs)) {
+      const value = (config as { options?: { isShown?: unknown } } | null)?.options?.isShown
+      if ((id === 'usage-band' || id.startsWith('usage-band@')) && typeof value === 'boolean') {
+        return value
+      }
+    }
+  } catch {
+    // Unread, the managed settings hold the person's choice back no more than the engine does
+  }
+
+  return undefined
 }

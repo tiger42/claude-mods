@@ -105,6 +105,12 @@ type World = {
   drops?: string
   // What the plugin's store holds from earlier sessions
   stored?: Record<string, unknown>
+  // Claude Code shows no /config row for the setting, so the plugin's $.config.set rejects
+  isRowMissing?: boolean
+  // The write of the setting fails although the row is there
+  isFailing?: boolean
+  // What the organization's managed settings pin the setting to
+  pinned?: boolean
 }
 
 // What the engine answers beneath the plugin: the toasts and settings recorded, the clock, and the work left running
@@ -123,6 +129,9 @@ function beneath(
     forces,
     drops,
     stored,
+    isRowMissing = false,
+    isFailing = false,
+    pinned,
   }: World = {},
 ) {
   const toasts: string[] = []
@@ -130,6 +139,8 @@ function beneath(
   const pending: Promise<unknown>[] = []
   // The id the session runs under, which a /clear or a resume moves on
   const session = { id: SESSION }
+  // Whether /config has a row for the setting, which a test may change on the way
+  const config = { isRowMissing, isFailing }
   // An expansion as the plugin hears it, or not at all
   const expanded = (name: string) => (isPassedBy ? Promise.resolve() : expand($, name))
 
@@ -263,6 +274,11 @@ function beneath(
   on('session.start', (_$, e) => ({ cwd: e.cwd }))
   on('command.register', (_$, e) => ({ value: { command: e.name } }))
   on('config.set', (_$, e) => {
+    // A hook that throws is passed by, and with nothing else beneath the call rejects, as Claude Code's does for a
+    // key with no row
+    if (config.isRowMissing || config.isFailing) {
+      throw new Error(`no /config row with key ${e.key}`)
+    }
     if (refuses !== undefined) {
       return { deny: refuses }
     }
@@ -271,13 +287,22 @@ function beneath(
 
     return { value }
   })
+  // The setting's row in /config, unless Claude Code shows none
+  on('config.list', () => ({ value: (config.isRowMissing ? [] : [{ key: 'skill-band.isShown' }]) as never }))
+  // The organization's managed settings, with the value they pin the setting to
+  on('settings.read', (_$, e) => ({
+    value:
+      e.source === 'policy' && pinned !== undefined
+        ? { pluginConfigs: { 'skill-band@tiger42': { options: { isShown: pinned } } } }
+        : {},
+  }))
   on('config.describe', (_$, e) => ({
     label: e.label,
     isHidden: e.isHidden,
     ...(e.description === undefined ? {} : { description: e.description }),
   }))
 
-  return { toasts, clock, pending, settings, session }
+  return { toasts, clock, pending, settings, session, config }
 }
 
 // A /clear, or a resume of another conversation: the session ends and the process goes on under another id, which
@@ -1011,6 +1036,146 @@ test('/config leaves the preset out and shows the setting', async ($, on) => {
   expect((await described($, 'skill-band.isShownByDefault')).isHidden).toBe(true)
   const setting = await described($)
   expect(setting.isHidden).toBe(false)
+})
+
+// Claude Code shows no /config row for the setting
+const NO_ROW = { isRowMissing: true }
+const KEPT = ' /config has no row for it here, so skill-band keeps the choice itself.'
+
+test('without a /config row the command shows a row the preset hides, and that holds', PRESET_HIDDEN, async ($, on) => {
+  beneath($, on, NO_ROW)
+  await $.session.start(START)
+  await turn($, 't1', () => $.tool.call({ tool: 'Skill', skill: 'commit' }))
+  expect(await isDrawn($)).toBe(false)
+
+  const shown = await $.command.run({ ...TYPED, command: 'skill-band', args: 'on' })
+  expect(shown.text).toBe(`Skill band shown.${KEPT}`)
+  expect(await isDrawn($)).toBe(true)
+  await $.session.start(START)
+  expect(await isDrawn($)).toBe(true)
+})
+
+test('without a /config row the command hides the row, and that holds', async ($, on) => {
+  beneath($, on, NO_ROW)
+  await $.session.start(START)
+  await turn($, 't1', () => $.tool.call({ tool: 'Skill', skill: 'commit' }))
+
+  const hidden = await $.command.run({ ...TYPED, command: 'skill-band', args: 'off' })
+  expect(hidden.text).toBe(`Skill band hidden in every session; /skill-band on shows it again.${KEPT}`)
+  expect(await isDrawn($)).toBe(false)
+  await $.session.start(START)
+  expect(await isDrawn($)).toBe(false)
+
+  // Alone, the command switches from the choice the store keeps
+  await $.command.run({ ...TYPED, command: 'skill-band', args: '' })
+  expect(await isDrawn($)).toBe(true)
+})
+
+test('a switch in /config takes over from a choice kept without a row', async ($, on) => {
+  const { config } = beneath($, on, NO_ROW)
+  await $.session.start(START)
+  await turn($, 't1', () => $.tool.call({ tool: 'Skill', skill: 'commit' }))
+  await $.command.run({ ...TYPED, command: 'skill-band', args: 'off' })
+  expect(await isDrawn($)).toBe(false)
+
+  // The row is there again, the setting reading on: the person switches it off and on
+  config.isRowMissing = false
+  await switched($, false, true)
+  await switched($, true, false)
+  expect(await isDrawn($)).toBe(true)
+  // The kept off is gone: the next load reads the setting
+  await $.session.start(START)
+  expect(await isDrawn($)).toBe(true)
+})
+
+test('a choice kept without a row gives way where /config has the row', async ($, on) => {
+  const { config } = beneath($, on, { stored: { isShownChoice: false } })
+  await $.session.start(START)
+  await turn($, 't1', () => $.tool.call({ tool: 'Skill', skill: 'commit' }))
+  // The row is there: the setting decides
+  expect(await isDrawn($)).toBe(true)
+
+  // Without the row the kept choice stands in again
+  config.isRowMissing = true
+  await $.session.start(START)
+  expect(await isDrawn($)).toBe(false)
+})
+
+test('the command ends a choice kept without a row once the setting takes it', async ($, on) => {
+  const { config, settings } = beneath($, on, { ...NO_ROW, stored: { isShownChoice: false } })
+  await $.session.start(START)
+  await turn($, 't1', () => $.tool.call({ tool: 'Skill', skill: 'commit' }))
+  expect(await isDrawn($)).toBe(false)
+
+  config.isRowMissing = false
+  const shown = await $.command.run({ ...TYPED, command: 'skill-band', args: 'on' })
+  expect(shown.text).toBe('Skill band shown.')
+  expect(settings).toEqual([{ key: 'skill-band.isShown', value: true }])
+  // No choice is kept any more, also where the row is missing again
+  config.isRowMissing = true
+  await $.session.start(START)
+  expect(await isDrawn($)).toBe(true)
+})
+
+test('a write that fails with the row there is told, and nothing is kept', async ($, on) => {
+  beneath($, on, { isFailing: true })
+  await $.session.start(START)
+  await turn($, 't1', () => $.tool.call({ tool: 'Skill', skill: 'commit' }))
+
+  const failed = await $.command.run({ ...TYPED, command: 'skill-band', args: 'off' })
+  const text = failed.text ?? ''
+  expect(text.startsWith('Could not change the setting: ')).toBe(true)
+  expect(text.includes('keeps the choice')).toBe(false)
+  expect(await isDrawn($)).toBe(true)
+  await $.session.start(START)
+  expect(await isDrawn($)).toBe(true)
+})
+
+const PINNED_OFF = { options: { isShown: false } }
+
+test('a value the organization pins holds over the choice where there is no row', PINNED_OFF, async ($, on) => {
+  beneath($, on, { ...NO_ROW, pinned: false, stored: { isShownChoice: true } })
+  await $.session.start(START)
+  await turn($, 't1', () => $.tool.call({ tool: 'Skill', skill: 'commit' }))
+  expect(await isDrawn($)).toBe(false)
+
+  const refused = await $.command.run({ ...TYPED, command: 'skill-band', args: 'on' })
+  expect(refused.text).toBe("Could not change the setting: your organization's managed settings set it")
+  await $.session.start(START)
+  expect(await isDrawn($)).toBe(false)
+})
+
+test('a switch in /config that fails without a row leaves the kept choice', async ($, on) => {
+  beneath($, on, { ...NO_ROW, stored: { isShownChoice: false } })
+  await $.session.start(START)
+  await turn($, 't1', () => $.tool.call({ tool: 'Skill', skill: 'commit' }))
+
+  await switched($, true, false).catch(() => undefined)
+  await $.session.start(START)
+  expect(await isDrawn($)).toBe(false)
+})
+
+test('a change the settings refuse leaves a choice kept without a row in place', async ($, on) => {
+  const { config } = beneath($, on, { stored: { isShownChoice: false }, refuses: 'managed by the organization' })
+  await $.session.start(START)
+  await turn($, 't1', () => $.tool.call({ tool: 'Skill', skill: 'commit' }))
+
+  await $.command.run({ ...TYPED, command: 'skill-band', args: 'on' })
+  await switched($, true, true)
+  config.isRowMissing = true
+  await $.session.start(START)
+  expect(await isDrawn($)).toBe(false)
+})
+
+test('a change the settings refuse leaves the preset to decide', PRESET_HIDDEN, async ($, on) => {
+  beneath($, on, { refuses: 'managed by the organization' })
+  await $.session.start(START)
+  await turn($, 't1', () => $.tool.call({ tool: 'Skill', skill: 'commit' }))
+
+  await $.command.run({ ...TYPED, command: 'skill-band', args: 'on' })
+  await switched($, true, true)
+  await $.session.start(START)
+  expect(await isDrawn($)).toBe(false)
 })
 
 test('a resumed conversation leaves out the skills that ran in an agent of their own', async ($, on) => {
