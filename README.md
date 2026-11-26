@@ -30,7 +30,7 @@ Shares the band with other mods: Claude Code gives each mod there a row of its o
 
 ### skill-band
 
-A row above the prompt naming the skills loaded into the conversation, so you see at a glance which instructions Claude works with; a skill that runs in an agent of its own shows while it runs. Needs Claude Code 2.1.330 or later.
+A row above the prompt naming the skills loaded into the conversation, so you see at a glance which instructions Claude works with; a skill that runs in an agent of its own shows while it runs. Needs Claude Code 2.1.332 or later.
 
 ![skill-band: the skills loaded into the conversation, colored by source, above the prompt (CLI)](images/skill-band.png)<br>
 <sub>Terminal</sub>
@@ -63,13 +63,13 @@ In the Desktop app, hovering a pill shows the skill's full name, its source and 
 
 A compaction leaves the row as it is. Claude Code stacks the row with the other mods' rows in the band, under the bars of usage-band. In the terminal, collapse the band with `ctrl+x ctrl+a`.
 
-`/skill-band off` hides the row in every session until `/skill-band on`; `/skill-band` alone switches it. The skills are still counted while it's hidden, so it comes back up to date. The same switch is the plugin's option in `/config`.
+`/skill-band off` hides the row in every session until `/skill-band on`; `/skill-band` alone switches it. The skills are still counted while it's hidden, so it comes back up to date. The same switch is the plugin's option in `/config`. An organization can have the row start hidden for everyone who hasn't switched it yet, see [In an organization](#in-an-organization).
 
 In a Team or Enterprise organization, Claude Code's built-in security plugin keeps some events from the mods a person installs, and says so once per session (`its skill.prompt hook was skipped`). A skill typed as `/name` then shows only once its turn is done, and one typed that runs in an agent of its own doesn't show; an admin can lift this, see [In an organization](#in-an-organization).
 
 ### usage-band
 
-Band above the prompt showing the 5-hour and weekly rate limits of a Claude subscription, with a countdown to each reset and a forecast at the current rate. Shows nothing for API-key accounts, which have no rate-limit windows.
+Band above the prompt showing the 5-hour and weekly rate limits of a Claude subscription, with a countdown to each reset and a forecast at the current rate. Shows nothing for API-key accounts, which have no rate-limit windows. Needs Claude Code 2.1.332 or later.
 
 ![usage-band: 5-hour and weekly limit bars above the prompt (CLI)](images/usage-band.png)<br>
 <sub>Terminal</sub>
@@ -89,7 +89,7 @@ How to read it:
 
 Draws in the terminal, in the Desktop app's Code tab and in the VS Code extension; outside the terminal the bars are drawn as SVG and grow with the window into the room beside the figures.
 
-`/usage-band off` hides the bars in every session until `/usage-band on`; `/usage-band` alone switches them. The readings still come in while they're hidden, so they come back up to date. The same switch is the plugin's option in `/config`.
+`/usage-band off` hides the bars in every session until `/usage-band on`; `/usage-band` alone switches them. The readings still come in while they're hidden, so they come back up to date. The same switch is the plugin's option in `/config`. An organization can have the bars start hidden for everyone who hasn't switched them yet, see [In an organization](#in-an-organization).
 
 ## Install
 
@@ -122,14 +122,39 @@ An admin of a Team or Enterprise organization can turn mods on for every member 
 ```json
 {
   "extraKnownMarketplaces": {
-    "tiger42": { "source": { "source": "github", "repo": "tiger42/claude-mods" } }
+    "tiger42": {
+      "source": { "source": "github", "repo": "tiger42/claude-mods" },
+      "autoUpdate": true
+    }
   },
-  "enabledPlugins": { "skill-band@tiger42": true },
+  "enabledPlugins": {
+    "color-chooser@tiger42": true,
+    "skill-band@tiger42": true,
+    "usage-band@tiger42": true
+  },
   "appendPlugins": ["skill-band@tiger42"]
 }
 ```
 
-`appendPlugins` seats skill-band in the tier the built-in security plugin hands its events on to, so it sees every skill as it does outside an organization. Without it the mod runs ahead of the person's own mods but still behind the security plugin, which does the other mods here no harm. Leave the security plugin in place: setting `prependPlugins` without it turns it off for the whole organization! Members can't set either key in their own settings; Claude Code ignores them there. On a computer that also has the mod from another marketplace, disable that copy, so only one runs.
+Members can't turn the mods off then, only hide skill-band and usage-band with their commands. What the keys do:
+
+- **`autoUpdate`:** lets Claude Code update the marketplace and its mods. It is off for any marketplace but Anthropic's own, and without it each computer keeps the version it installed first.
+- **`appendPlugins`:** seats skill-band in the tier the built-in security plugin hands its events on to, so it sees every skill as it does outside an organization. Without it the mod runs ahead of the person's own mods but still behind the security plugin, which does the other mods here no harm. If you set `prependPlugins`, list `sec-default@builtin` in it: without it the security plugin is off for the whole organization! Members can't set either key in their own settings; Claude Code ignores them there.
+
+To have skill-band and usage-band start hidden, add `isShownByDefault` to the same settings:
+
+```json
+{
+  "pluginConfigs": {
+    "skill-band@tiger42": { "options": { "isShownByDefault": false } },
+    "usage-band@tiger42": { "options": { "isShownByDefault": false } }
+  }
+}
+```
+
+A row then starts hidden for everyone who hasn't switched it yet. `/skill-band on` or `/usage-band on` shows it, and that holds in every later session on that computer; until then the setting in `/config` reads on, and its line there says how to show the row. `/config` doesn't list `isShownByDefault` itself. Don't set `isShown` here instead: a value from the managed settings outranks the person's own, so the row would stay hidden for everyone.
+
+On a computer that also has a mod from another marketplace, Claude Code loads the organization's copy and leaves out the other one; disable that one too, so it's clear which version runs.
 
 ## Development
 

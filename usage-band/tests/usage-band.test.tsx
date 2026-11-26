@@ -1,4 +1,5 @@
 import type { On } from 'claude-code'
+import type { Engine } from 'claude-code/testing'
 import { expect, mock, test } from 'claude-code/testing'
 
 const NOW = Date.parse('2026-10-05T12:00:00Z')
@@ -39,7 +40,13 @@ function beneath(on: On, below?: string) {
 
     return { value: e.value }
   })
+  on('config.describe', (_$, e) => ({
+    label: e.label,
+    isHidden: e.isHidden,
+    ...(e.description === undefined ? {} : { description: e.description }),
+  }))
   on('session.measure', (_$, e) => ({ changed: e.changed }))
+  on('ui.invalidate', () => ({ value: undefined }))
   on('ui.render', { component: 'AbovePrompt' }, ($, e) => {
     const { Box, Text } = $.ui.resolve(e)
 
@@ -331,4 +338,131 @@ test('/usage-band alone switches the bars, and any other word changes nothing', 
   const unknown = await $.command.run({ ...TYPED, command: 'usage-band', args: 'maybe' })
   expect(unknown.text).toBe('Use /usage-band on, /usage-band off, or /usage-band alone to switch.')
   expect(settings).toHaveLength(3)
+})
+
+// An organization's managed settings preset the bars hidden
+const PRESET_HIDDEN = { options: { isShownByDefault: false } }
+
+// The session started and measured, the clock and store in place
+async function measured($: Engine, on: On, stored?: Record<string, unknown>) {
+  mock.clock(on, { now: NOW })
+  const settings = beneath(on)
+  mock.store(on, stored)
+  await $.session.start(START)
+  await $.session.measure({ context: { window: 200_000 }, rateLimits: LIMITS, changed: ['rateLimits'] })
+
+  return settings
+}
+
+async function isDrawn($: Engine): Promise<boolean> {
+  const ui = await $.ui.mount({ plugin: 'usage-band', surface: 'terminal', component: 'AbovePrompt', props: BAND })
+  const found = await ui.find({ text: /^ *60%$/ })
+  await ui.unmount()
+
+  return found !== undefined
+}
+
+test("an organization's preset hides the bars until the person shows them", PRESET_HIDDEN, async ($, on) => {
+  await measured($, on)
+  expect(await isDrawn($)).toBe(false)
+
+  // The setting already reads on: alone, the command shows the bars
+  const shown = await $.command.run({ ...TYPED, command: 'usage-band', args: '' })
+  expect(shown.text).toBe('Usage band shown.')
+  // The next load, in this session or another, keeps them shown
+  await $.session.start(START)
+  expect(await isDrawn($)).toBe(true)
+})
+
+test('bars the person showed in an earlier session stay shown over the preset', PRESET_HIDDEN, async ($, on) => {
+  await measured($, on, { isChosen: true })
+  expect(await isDrawn($)).toBe(true)
+})
+
+// A switch of the setting in /config: from the menu, typed as /config ...=value, or another plugin's
+function switched($: Engine, value: boolean, previous: boolean, kind: 'composer' | 'plugin' = 'composer') {
+  return $.config.set({
+    key: 'usage-band.isShown',
+    value,
+    previous,
+    provider: { plugin: 'usage-band', tier: 'user' },
+    origin: kind === 'plugin' ? { kind, name: 'other' } : { kind },
+  })
+}
+
+// The setting's line in /config, as the menu would draw it
+function described($: Engine, key = 'usage-band.isShown') {
+  return $.config.describe({
+    key,
+    label: 'Show the usage band',
+    description: 'Off hides the bars.',
+    isHidden: false,
+    provider: { plugin: 'usage-band', tier: 'user' },
+  })
+}
+
+test("a switch in /config is the person's choice too, another plugin's is not", PRESET_HIDDEN, async ($, on) => {
+  await measured($, on)
+
+  await switched($, true, true, 'plugin')
+  await $.session.start(START)
+  expect(await isDrawn($)).toBe(false)
+
+  // The menu shows the setting on: the person switches it off, and on again
+  await switched($, false, true)
+  expect(await isDrawn($)).toBe(false)
+  await switched($, true, false)
+  expect(await isDrawn($)).toBe(true)
+  // The next load keeps it
+  await $.session.start(START)
+  expect(await isDrawn($)).toBe(true)
+})
+
+test('/config usage-band.isShown=true shows the bars a preset hides at once', PRESET_HIDDEN, async ($, on) => {
+  await measured($, on)
+
+  // The value the setting already holds reloads nothing
+  await switched($, true, true)
+  expect(await isDrawn($)).toBe(true)
+})
+
+const OFF_OVER_PRESET = { options: { isShown: false, isShownByDefault: true } }
+
+test("the person's off holds whatever the preset says", OFF_OVER_PRESET, async ($, on) => {
+  await measured($, on, { isChosen: true })
+  expect(await isDrawn($)).toBe(false)
+})
+
+const OFF_UNDER_PRESET = { options: { isShown: false, isShownByDefault: false } }
+
+for (const stored of [undefined, { isChosen: true }]) {
+  const chosen = stored === undefined ? 'not chosen' : 'chosen'
+
+  test(`the person's off holds under a preset that hides, ${chosen}`, OFF_UNDER_PRESET, async ($, on) => {
+    await measured($, on, stored)
+
+    expect(await isDrawn($)).toBe(false)
+    // An off needs no hint in /config: the setting reads off
+    expect((await described($)).description).toBe('Off hides the bars.')
+  })
+}
+
+test('/config tells how to show bars the preset hides', PRESET_HIDDEN, async ($, on) => {
+  await measured($, on)
+  expect((await described($)).description).toBe(
+    'Off hides the bars. Your organization starts the bars hidden: /usage-band on shows them.',
+  )
+
+  await $.command.run({ ...TYPED, command: 'usage-band', args: 'on' })
+  expect((await described($)).description).toBe('Off hides the bars.')
+})
+
+test('/config leaves the preset out and shows the setting', async ($, on) => {
+  await measured($, on)
+
+  expect((await described($, 'usage-band.isShownByDefault')).isHidden).toBe(true)
+  const setting = await described($)
+  expect(setting.isHidden).toBe(false)
+  // Without a preset the line stays as it is
+  expect(setting.description).toBe('Off hides the bars.')
 })

@@ -103,6 +103,8 @@ type World = {
   forces?: boolean
   // Why every submission is refused on its way
   drops?: string
+  // What the plugin's store holds from earlier sessions
+  stored?: Record<string, unknown>
 }
 
 // What the engine answers beneath the plugin: the toasts and settings recorded, the clock, and the work left running
@@ -120,6 +122,7 @@ function beneath(
     refuses,
     forces,
     drops,
+    stored,
   }: World = {},
 ) {
   const toasts: string[] = []
@@ -133,7 +136,7 @@ function beneath(
   let forks = 0
   let subagents = 0
 
-  mock.store(on)
+  mock.store(on, stored)
   const clock = mock.clock(on)
   on('skill.prompt', (_$, e) => ({ text: e.text }))
   // The Skill tool expands its skill while it runs; a forking skill then runs in an agent of its own, whose first
@@ -221,6 +224,7 @@ function beneath(
   on('session.id', () => ({ value: session.id }))
   on('session.end', (_$, e) => ({ sessionId: e.sessionId }))
   on('command.list', () => ({ value: commands }))
+  on('ui.invalidate', () => ({ value: undefined }))
   on('ui.toast', (_$, e) => {
     toasts.push(e.text)
 
@@ -267,6 +271,11 @@ function beneath(
 
     return { value }
   })
+  on('config.describe', (_$, e) => ({
+    label: e.label,
+    isHidden: e.isHidden,
+    ...(e.description === undefined ? {} : { description: e.description }),
+  }))
 
   return { toasts, clock, pending, settings, session }
 }
@@ -878,6 +887,146 @@ test('the value the settings wrote is what holds', async ($, on) => {
   const ui = await mount($, 'terminal')
   expect(await ui.find({ type: 'Text', text: 'commit' })).toBeDefined()
   await ui.unmount()
+})
+
+// An organization's managed settings preset the row hidden
+const PRESET_HIDDEN = { options: { isShownByDefault: false } }
+
+test("an organization's preset hides the row until the person shows it", PRESET_HIDDEN, async ($, on) => {
+  beneath($, on)
+  await $.session.start(START)
+  await turn($, 't1', () => $.tool.call({ tool: 'Skill', skill: 'commit' }))
+
+  const hidden = await mount($, 'terminal')
+  expect(await hidden.find({ type: 'Text', text: 'commit' })).toBeUndefined()
+  await hidden.unmount()
+
+  // The setting already reads on: alone, the command shows the row
+  const shown = await $.command.run({ ...TYPED, command: 'skill-band', args: '' })
+  expect(shown.text).toBe('Skill band shown.')
+  // The next load, in this session or another, keeps it shown
+  await $.session.start(START)
+
+  const ui = await mount($, 'terminal')
+  expect(await ui.find({ type: 'Text', text: 'commit' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a row the person showed in an earlier session stays shown over the preset', PRESET_HIDDEN, async ($, on) => {
+  beneath($, on, { stored: { isChosen: true } })
+  await $.session.start(START)
+  await turn($, 't1', () => $.tool.call({ tool: 'Skill', skill: 'commit' }))
+
+  const ui = await mount($, 'terminal')
+  expect(await ui.find({ type: 'Text', text: 'commit' })).toBeDefined()
+  await ui.unmount()
+})
+
+// A switch of the setting in /config: from the menu, typed as /config ...=value, or another plugin's
+function switched($: Engine, value: boolean, previous: boolean, kind: 'composer' | 'plugin' = 'composer') {
+  return $.config.set({
+    key: 'skill-band.isShown',
+    value,
+    previous,
+    provider: { plugin: 'skill-band', tier: 'user' },
+    origin: kind === 'plugin' ? { kind, name: 'other' } : { kind },
+  })
+}
+
+async function isDrawn($: Engine): Promise<boolean> {
+  const ui = await mount($, 'terminal')
+  const found = await ui.find({ type: 'Text', text: 'commit' })
+  await ui.unmount()
+
+  return found !== undefined
+}
+
+// The setting's line in /config, as the menu would draw it
+function described($: Engine, key = 'skill-band.isShown') {
+  return $.config.describe({
+    key,
+    label: 'Show the skill band',
+    description: 'Off hides the row.',
+    isHidden: false,
+    provider: { plugin: 'skill-band', tier: 'user' },
+  })
+}
+
+test("a switch in /config is the person's choice too, another plugin's is not", PRESET_HIDDEN, async ($, on) => {
+  beneath($, on)
+  await $.session.start(START)
+  await turn($, 't1', () => $.tool.call({ tool: 'Skill', skill: 'commit' }))
+
+  await switched($, true, true, 'plugin')
+  await $.session.start(START)
+  expect(await isDrawn($)).toBe(false)
+
+  // The menu shows the setting on: the person switches it off, and on again
+  await switched($, false, true)
+  expect(await isDrawn($)).toBe(false)
+  await switched($, true, false)
+  expect(await isDrawn($)).toBe(true)
+  // The next load keeps it
+  await $.session.start(START)
+  expect(await isDrawn($)).toBe(true)
+})
+
+test('/config skill-band.isShown=true shows the row a preset hides at once', PRESET_HIDDEN, async ($, on) => {
+  beneath($, on)
+  await $.session.start(START)
+  await turn($, 't1', () => $.tool.call({ tool: 'Skill', skill: 'commit' }))
+
+  // The value the setting already holds reloads nothing
+  await switched($, true, true)
+  expect(await isDrawn($)).toBe(true)
+})
+
+const OFF_OVER_PRESET = { options: { isShown: false, isShownByDefault: true } }
+
+test("the person's off holds whatever the preset says", OFF_OVER_PRESET, async ($, on) => {
+  beneath($, on, { stored: { isChosen: true } })
+  await $.session.start(START)
+  await turn($, 't1', () => $.tool.call({ tool: 'Skill', skill: 'commit' }))
+
+  expect(await isDrawn($)).toBe(false)
+})
+
+const OFF_UNDER_PRESET = { options: { isShown: false, isShownByDefault: false } }
+
+for (const stored of [undefined, { isChosen: true }]) {
+  const chosen = stored === undefined ? 'not chosen' : 'chosen'
+
+  test(`the person's off holds under a preset that hides, ${chosen}`, OFF_UNDER_PRESET, async ($, on) => {
+    beneath($, on, stored === undefined ? {} : { stored })
+    await $.session.start(START)
+    await turn($, 't1', () => $.tool.call({ tool: 'Skill', skill: 'commit' }))
+
+    expect(await isDrawn($)).toBe(false)
+    // An off needs no hint in /config: the setting reads off
+    expect((await described($)).description).toBe('Off hides the row.')
+  })
+}
+
+test('/config tells how to show a row the preset hides', PRESET_HIDDEN, async ($, on) => {
+  beneath($, on)
+  await $.session.start(START)
+  expect((await described($)).description).toBe(
+    'Off hides the row. Your organization starts the row hidden: /skill-band on shows it.',
+  )
+
+  await $.command.run({ ...TYPED, command: 'skill-band', args: 'on' })
+  expect((await described($)).description).toBe('Off hides the row.')
+})
+
+test('/config leaves the preset out and shows the setting', async ($, on) => {
+  beneath($, on)
+  await $.session.start(START)
+
+  expect((await described($, 'skill-band.isShownByDefault')).isHidden).toBe(true)
+  const setting = await described($)
+  expect(setting.isHidden).toBe(false)
+  // Without a preset the line stays as it is
+  expect(setting.description).toBe('Off hides the row.')
 })
 
 test('a resumed conversation leaves out the skills that ran in an agent of their own', async ($, on) => {

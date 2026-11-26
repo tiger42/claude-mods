@@ -1,18 +1,24 @@
 {
   "name": "skill-band",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Row above the prompt listing the skills loaded into the conversation, colored by where they come from",
   "author": { "name": "tiger42", "email": "tiger42@codefoo.org" },
   "homepage": "https://github.com/tiger42/claude-mods",
   "repository": "https://github.com/tiger42/claude-mods",
   "license": "MIT",
-  "engines": { "claude-code": ">=2.1.330" },
+  "engines": { "claude-code": ">=2.1.332" },
   "types": "./types/index.d.ts",
   "userConfig": {
     "isShown": {
       "type": "boolean",
       "title": "Show the skill band",
       "description": "Off hides the row above the prompt in every session; the skills are still counted, so turning it back on shows them at once. /skill-band switches it too.",
+      "default": true
+    },
+    "isShownByDefault": {
+      "type": "boolean",
+      "title": "Show the skill band to someone who has not switched it",
+      "description": "For an organization's managed settings: off hides the row for everyone until they show it with /skill-band on. A person's own choice holds over it. /config leaves this option out.",
       "default": true
     }
   }

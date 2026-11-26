@@ -10,6 +10,9 @@ const isShown = atom({ plugin: 'usage-band', key: 'isShown' } as const, true)
 
 // Every session writes its readings here, so a fresh session starts with the last one
 const STORE_KEY = 'reading'
+// Whether the person has switched the bars themselves, kept across sessions: until then an organization's preset
+// decides whether they show
+const CHOSEN_KEY = 'isChosen'
 
 const MINUTE = 60_000
 const HOUR = 60 * MINUTE
@@ -88,8 +91,13 @@ const turns = new Set<string>()
 
 export const register: Register = (on, options) => {
   on('session.start', async ($, e, next) => {
-    // A change of the setting reloads the module, and each load starts here
-    await update($, isShown, () => options.isShown !== false)
+    // A change of the setting reloads the module, and each load starts here. The setting reads on until it is
+    // switched, so only an off is surely the person's; their on holds once they have switched the bars themselves.
+    // Until then an organization's preset decides, and the bars show where there is none
+    const isChosen = (await $.store.get(CHOSEN_KEY).catch(() => undefined)) === true
+    await update($, isShown, () => options.isShown !== false && (isChosen || options.isShownByDefault !== false))
+    // The setting's line in /config tells whether the preset hides the bars
+    $.ui.invalidate('config.describe')
     await sync($)
     // Without the command the setting is still in /config. It waits for a turn to end: the setting's change reloads
     // the module
@@ -107,6 +115,44 @@ export const register: Register = (on, options) => {
   })
 
   on('command.run', { command: 'usage-band' }, ($, e) => setShown($, e.args))
+
+  // A switch in /config is the person's choice as much as the command, sent over Remote Control too, as the person's
+  // own hand. It counts before the setting is written, since the write may reload the module in this session or
+  // another one. A value the setting already holds reloads nothing, so the bars follow it here
+  on('config.set', { key: 'usage-band.isShown' }, async ($, e, next) => {
+    const isPersons = e.origin.kind !== 'plugin'
+    if (isPersons) {
+      await $.store.set(CHOSEN_KEY, true).catch(() => undefined)
+    }
+    const result = await next(e)
+    if (isPersons && result.deny === undefined) {
+      await update($, isShown, () => result.value !== false).catch(() => undefined)
+      $.ui.invalidate('config.describe')
+    }
+
+    return result
+  })
+
+  // While an organization's preset hides the bars, the setting still reads on: its line in /config tells how to show
+  // them
+  on('config.describe', { key: 'usage-band.isShown' }, async ($, e, next) => {
+    const described = await next(e)
+    const isChosen = (await $.store.get(CHOSEN_KEY).catch(() => undefined)) === true
+    if (options.isShownByDefault !== false || options.isShown === false || isChosen) {
+      return described
+    }
+
+    const hint = 'Your organization starts the bars hidden: /usage-band on shows them.'
+    const description = described.description === undefined ? hint : `${described.description} ${hint}`
+
+    return { ...described, description }
+  })
+
+  // The preset is for an organization's managed settings, not a choice of the person's: /config leaves it out
+  on('config.describe', { key: 'usage-band.isShownByDefault' }, async ($, e, next) => ({
+    ...(await next(e)),
+    isHidden: true,
+  }))
 
   on('session.measure', async ($, e, next) => {
     if (e.rateLimits.length > 0) {
@@ -505,6 +551,9 @@ async function setShown($: EngineInterface, args: string): Promise<CommandRunRes
   }
 
   const asked = word === '' ? !(await read($, isShown)) : word === 'on'
+  // From now on the person's choice holds over an organization's preset. It counts before the setting is written,
+  // since the write may reload the module in this session or another one
+  await $.store.set(CHOSEN_KEY, true).catch(() => undefined)
   let value: boolean
   try {
     // Another plugin's hook may write another value than the one asked for
@@ -519,6 +568,7 @@ async function setShown($: EngineInterface, args: string): Promise<CommandRunRes
     return { text: `Could not change the setting: ${reason}`, isTextDisplayOnly: true }
   }
   await update($, isShown, () => value)
+  $.ui.invalidate('config.describe')
 
   return {
     text: value ? 'Usage band shown.' : 'Usage band hidden in every session; /usage-band on shows it again.',
