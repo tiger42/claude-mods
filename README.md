@@ -160,15 +160,28 @@ On a computer that also has a mod from another marketplace, Claude Code loads th
 
 ## Development
 
+The checks need Node.js 20.19 or later and `claude` on the `PATH`. Install the tools once, from the repository root:
+
 ```bash
-claude --plugin-dir ./<mod>      # load a working copy, hot-reloads on save
-claude plugin validate ./<mod>   # manifest and static analysis of the hooks module
-claude plugin test ./<mod>       # runs <mod>/tests/*.test.ts(x)
+npm install
 ```
 
-`--plugin-dir` writes type declarations to `<mod>/.claude-plugin/types/` (git-ignored). Type-checking needs TypeScript 5.4 or later.
+```bash
+npm test                     # every mod's tests: claude plugin test, which runs <mod>/tests/*.test.ts(x)
+npm test -- skill-band       # only the mods named; typecheck and validate take names the same way
+npm run lint                 # ESLint, then Prettier's check of the formatting
+npm run format               # Prettier formats, ESLint fixes what it can by itself
+npm run typecheck            # tsc -p <mod>, against the declarations Claude Code wrote into the mod
+npm run validate             # claude plugin validate: the marketplace, then each mod
+npm run check                # all of the above
+claude --plugin-dir ./<mod>  # load a working copy, hot-reloads on save
+```
 
-To add a mod, create its folder, list it under `plugins` in `.claude-plugin/marketplace.json`, and add a row to the overview and a section above.
+The code style is Prettier's, set in `.prettierrc.json`: 120 columns, single quotes, a semicolon after every statement. ESLint (`eslint.config.js`) reports a missing semicolon too, and with typescript-eslint's type-aware rules it finds promises nobody awaits or handles, type-only imports not marked as such, and comparisons with `==`. It warns where a mod uses what the engine's API has deprecated. Markdown is left out of Prettier, which would trim the spaces inside inline code such as ` · `.
+
+An interactive session that loads a mod, such as one started with `--plugin-dir`, writes its type declarations to `<mod>/.claude-plugin/types/` and a `<mod>/tsconfig.json` that extends them (both git-ignored). `claude -p` and `claude plugin test` write none. `npm run lint` and `npm run typecheck` need them and say so for a mod that has none yet: start `claude --plugin-dir ./color-chooser --plugin-dir ./skill-band --plugin-dir ./usage-band` once and quit with `/exit`. Each Claude Code that loads a mod writes them again in its own version, and `npm run typecheck` warns while that is not the installed one.
+
+To add a mod, create its folder, list it under `plugins` in `.claude-plugin/marketplace.json`, and add a row to the overview and a section above. The npm scripts take the mods from that list.
 
 An install from GitHub, through the app or on the command line, tells an update by the `version` in a mod's `.claude-plugin/plugin.json`, so raise it with every change to a mod. A change outside the mod folders, such as to this README, needs no bump.
 

@@ -1,0 +1,6 @@
+# Prettier also skips everything .gitignore lists, such as the types Claude Code writes into each mod
+
+# Prettier trims the spaces inside inline code, which the README uses to show separators such as ` · `
+*.md
+
+package-lock.json

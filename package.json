@@ -1,0 +1,27 @@
+{
+  "name": "claude-mods",
+  "private": true,
+  "description": "Development tooling for the mods in this repository: lint, format, type-check, validate and test",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "check": "npm run lint && npm run typecheck && npm run validate && npm test",
+    "lint": "eslint . && prettier --check .",
+    "format": "prettier --write . && eslint --fix .",
+    "typecheck": "node scripts/each-mod.js typecheck",
+    "validate": "node scripts/each-mod.js validate",
+    "test": "node scripts/each-mod.js test"
+  },
+  "engines": {
+    "node": ">=20.19"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@stylistic/eslint-plugin": "^6.0.1",
+    "eslint": "^10.15.0",
+    "globals": "^17.0.0",
+    "prettier": "^3.10.1",
+    "typescript": "~6.0.3",
+    "typescript-eslint": "^8.74.0"
+  }
+}
