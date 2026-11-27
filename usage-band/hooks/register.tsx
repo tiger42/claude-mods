@@ -59,6 +59,10 @@ const MAX_BAR = 48;
 const BAR_H = 14;
 const BAR_INSET = 2;
 
+// The room VS Code keeps above the bars under another mod's row
+const GAP_PX = 7;
+const GAP_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="1" height="${GAP_PX}"/>`;
+
 // The desktop and VS Code lay the row out themselves: the bar grows from its least width into the room the figures
 // leave. Their bodyColumns can count wider cells than the layout's (VS Code), so it only decides whether the forecast fits
 const SVG_GAP = 1;
@@ -93,6 +97,9 @@ let frame = 0;
 const turns = new Set<string>();
 
 export const register: Register = (on, options) => {
+  // Per surface, whether another mod's row stands above this one in the band
+  const isBelow = new Map<string, boolean>();
+
   on('session.start', async ($, e, next) => {
     // A change of the setting reloads the module, and each load starts here. Where /config has no row for the
     // setting, a choice the store keeps stands in for it. The setting reads on until it is switched, so only an off
@@ -277,7 +284,7 @@ export const register: Register = (on, options) => {
       ));
     }
 
-    return (
+    const band = (
       <Box flexDirection="row" flexWrap="wrap" justifyContent="space-between" columnGap={1}>
         <Box flexDirection="column" {...column}>
           {lines}
@@ -290,6 +297,34 @@ export const register: Register = (on, options) => {
         {below}
       </Box>
     );
+    if (e.surface !== 'vscode' || isBelow.get(e.surface) !== true) {
+      return band;
+    }
+
+    // VS Code stacks the band's rows with no room between them, and spaces a Box only by whole lines: an empty
+    // picture keeps some room from the row above
+    const { Svg } = $.ui.resolve(e);
+
+    return (
+      <Box flexDirection="column">
+        <Svg source={GAP_SVG} alt="" width={1} height={GAP_PX} />
+        {band}
+      </Box>
+    );
+  });
+
+  // Whether another mod's row stands above this one shows only once the band's rows have settled: a change draws the
+  // row again
+  on('ui.render', { component: 'AbovePromptList' }, async ($, e, next) => {
+    if (e.surface === 'vscode') {
+      const isNow = e.props.rows.findIndex(row => row.plugin === 'usage-band') > 0;
+      if (isBelow.get(e.surface) !== isNow) {
+        isBelow.set(e.surface, isNow);
+        $.ui.invalidate('ui.render');
+      }
+    }
+
+    return next(e);
   });
 };
 

@@ -96,8 +96,8 @@ const PILL_H = 20;
 // Room above and below each pill inside its picture, so wrapped rows of pills stand apart on every surface
 const PILL_MARGIN = 3;
 const PILL_BOX_H = PILL_H + 2 * PILL_MARGIN;
-// The room VS Code keeps above the row under another mod's row: about half a line
-const GAP_PX = 9;
+// The room VS Code keeps above the row under another mod's row
+const GAP_PX = 7;
 const GAP_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="1" height="${GAP_PX}"/>`;
 const PILL_FONT = 12;
 const PILL_CHAR_W = PILL_FONT * 0.6;
@@ -564,7 +564,7 @@ export const register: Register = (on, options) => {
     }
 
     // VS Code stacks the band's rows with no room between them, and spaces a Box only by whole lines: an empty
-    // picture keeps half a line from the row above
+    // picture keeps some room from the row above
     const { Svg } = $.ui.resolve(e);
     return (
       <Box flexDirection="column">

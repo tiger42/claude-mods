@@ -1,4 +1,4 @@
-import type { On } from 'claude-code';
+import type { AbovePromptRow, On } from 'claude-code';
 import type { Engine } from 'claude-code/testing';
 import { expect, mock, test } from 'claude-code/testing';
 
@@ -142,6 +142,44 @@ test('keeps what the hooks beneath draw in its row beside the bars', async ($, o
     expect(await ui.find({ type: 'Text', text: 'palette button' })).toBeDefined();
     await ui.unmount();
   }
+});
+
+// Each plugin's settled row in the band, in the order the band stacks them
+function rows(...plugins: string[]): AbovePromptRow[] {
+  return plugins.map(plugin => ({
+    plugin,
+    tree: { type: 'Box', children: [{ type: 'Text', children: [`${plugin} row`] }] },
+  }));
+}
+
+test("in VS Code the bars keep a gap under another mod's row, and none at the top of the band", async ($, on) => {
+  mock.clock(on, { now: NOW });
+  beneath(on);
+  mock.store(on);
+  await $.session.start(START);
+  await $.session.measure({ context: { window: 200_000 }, rateLimits: LIMITS, changed: ['rateLimits'] });
+
+  // The band's rows settle in the given order, then the bars are drawn: the heights of their pictures, top to bottom
+  const pictures = async (surface: (typeof SVG_SURFACES)[number], order: string[]) => {
+    const list = await $.ui.mount({
+      plugin: 'usage-band',
+      surface,
+      component: 'AbovePromptList',
+      props: { ...BAND, rows: rows(...order) },
+    });
+    await list.unmount();
+    const ui = await $.ui.mount({ plugin: 'usage-band', surface, component: 'AbovePrompt', props: BAND });
+    const heights = (await ui.findAll({ type: 'Svg' })).map(found => found.props.height);
+    await ui.unmount();
+
+    return heights;
+  };
+
+  expect(await pictures('vscode', ['skill-band', 'usage-band'])).toEqual([7, 14, 14]);
+  expect(await pictures('vscode', ['usage-band', 'skill-band'])).toEqual([14, 14]);
+  expect(await pictures('vscode', ['usage-band'])).toEqual([14, 14]);
+  // The desktop app keeps room between the rows itself
+  expect(await pictures('desktop', ['skill-band', 'usage-band'])).toEqual([14, 14]);
 });
 
 test('starts from the reading another session stored and says how old it is', async ($, on) => {
