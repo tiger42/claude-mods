@@ -6,15 +6,15 @@ Mods run in Claude Code in the terminal, the Desktop app's Code tab and VS Code,
 
 ## Mods
 
-| Mod                             | What it does                                                          | Runs in                        |
-| ------------------------------- | --------------------------------------------------------------------- | ------------------------------ |
-| [color-chooser](#color-chooser) | Sets the session color with a click instead of `/color`               | Terminal                       |
-| [skill-band](#skill-band)       | Shows which skills are loaded into the conversation                   | Terminal, Desktop app, VS Code |
-| [usage-band](#usage-band)       | Shows the 5-hour and weekly limits of a subscription, with a forecast | Terminal, Desktop app, VS Code |
+| Mod                                                                                                                        | What it does                                                          | Runs in                        |
+| -------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- | ------------------------------ |
+| <img src="color-chooser/.claude-plugin/icon.png" width="16" align="texttop" alt="">&nbsp;[color-chooser](#color-chooser) | Sets the session color with a click instead of `/color`               | Terminal                       |
+| <img src="skill-band/.claude-plugin/icon.png" width="16" align="texttop" alt="">&nbsp;[skill-band](#skill-band)          | Shows which skills are loaded into the conversation                   | Terminal, Desktop app, VS Code |
+| <img src="usage-band/.claude-plugin/icon.png" width="16" align="texttop" alt="">&nbsp;[usage-band](#usage-band)          | Shows the 5-hour and weekly limits of a subscription, with a forecast | Terminal, Desktop app, VS Code |
 
 The mods' rows in the band above the prompt stack in the order the mods were installed; to move one to the bottom, uninstall it and install it again. In the terminal, `ctrl+x ctrl+a` collapses the band.
 
-### color-chooser
+### <img src="color-chooser/.claude-plugin/icon.png" width="24" align="texttop" alt="">&nbsp;color-chooser
 
 A 🎨 button in the band above the prompt opens a picker with the session colors of `/color`, so you set the color with a click instead of typing it. Terminal only: the session color tints the terminal's prompt bar and nothing in the Desktop app.
 
@@ -28,7 +28,7 @@ To skip the wait, check **Via prompt** in the picker (`p`, or the plugin's optio
 
 The swatches are painted through the theme exactly as the prompt bar is, so they look the same in any color depth. With 256 colors or more the picker offers all eight colors and `default`. In 16 colors (`TERM=xterm` with no `COLORTERM`, typical over SSH) orange draws as red, blue as cyan and pink as purple, so it offers only red, green, yellow, purple, cyan and `default`; `COLORTERM=truecolor` brings the rest back if the terminal supports it. To switch it on, check that `printf '\e[38;2;217;119;87m██ orange\e[0m\n'` prints its text in an orange color, then add `export COLORTERM=truecolor` to the shell profile (`~/.bashrc`) of the machine Claude Code runs on, the server when you connect over SSH, and start Claude Code anew. A session moved to the background (from the sessions overview) always runs in full color, whatever the terminal it was started from, so the picker there offers all eight.
 
-### skill-band
+### <img src="skill-band/.claude-plugin/icon.png" width="24" align="texttop" alt="">&nbsp;skill-band
 
 A row above the prompt naming the skills loaded into the conversation, so you see at a glance which instructions Claude works with; a skill that runs in an agent of its own shows while it runs. Needs Claude Code 2.1.332 or later.
 
@@ -65,7 +65,7 @@ Hovering a pill in the Desktop app, or clicking a name in the terminal (`ctrl+x 
 
 In a Team or Enterprise organization, Claude Code's built-in security plugin keeps some events from the mods a person installs, and says so once per session (`its skill.prompt hook was skipped`). A skill typed as `/name` then shows only once its turn is done, and one typed that runs in an agent of its own doesn't show; an admin can lift this, see [In an organization](#in-an-organization).
 
-### usage-band
+### <img src="usage-band/.claude-plugin/icon.png" width="24" align="texttop" alt="">&nbsp;usage-band
 
 Band above the prompt showing the 5-hour and weekly rate limits of a Claude subscription, with a countdown to each reset and a forecast at the current rate. Shows nothing for API-key accounts, which have no rate-limit windows. Needs Claude Code 2.1.332 or later.
 
@@ -130,7 +130,7 @@ An admin of a Team or Enterprise organization can turn mods on for every member 
 }
 ```
 
-Members can't turn the mods off then, only hide skill-band and usage-band with their commands. What the keys do:
+Members can't turn the mods off then, only hide skill-band and usage-band with their commands. The mods don't run yet in the first session after the settings arrive. `/reload-plugins` or a new session starts them. What the keys do:
 
 - **`autoUpdate`:** lets Claude Code update the marketplace and its mods. It is off by default for any marketplace but Anthropic's own, and without it each computer keeps the version it installed first.
 - **`appendPlugins`:** lets skill-band see every skill, as it does outside an organization. The other mods here work without it. Warning: If you also set `prependPlugins`, list `sec-default@builtin` in it, or the security plugin is off for the whole organization.
