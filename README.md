@@ -2,15 +2,15 @@
 
 Personal [Claude Code mods](https://code.claude.com/docs/en/plugins/mods/overview), packaged as a plugin marketplace; [Install](#install) below shows how to add them.
 
-Mods run in Claude Code in the terminal, the Desktop app's Code tab and VS Code, not in chat, Cowork, cloud sessions or the Desktop app's WSL sessions.
+Mods run in Claude Code in the terminal, the Desktop app's Code tab, VS Code and on the web ([claude.ai/code](https://claude.ai/code)), not in chat, Cowork or the Desktop app's WSL sessions.
 
 ## Mods
 
-| Mod                                                                                                                        | What it does                                                          | Runs in                        |
-| -------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- | ------------------------------ |
-| <img src="color-chooser/.claude-plugin/icon.png" width="16" align="texttop" alt="">&nbsp;[color-chooser](#color-chooser) | Sets the session color with a click instead of `/color`               | Terminal                       |
-| <img src="skill-band/.claude-plugin/icon.png" width="16" align="texttop" alt="">&nbsp;[skill-band](#skill-band)          | Shows which skills are loaded into the conversation                   | Terminal, Desktop app, VS Code |
-| <img src="usage-band/.claude-plugin/icon.png" width="16" align="texttop" alt="">&nbsp;[usage-band](#usage-band)          | Shows the 5-hour and weekly limits of a subscription, with a forecast | Terminal, Desktop app, VS Code |
+| Mod                                                                                                                        | What it does                                                          | Runs in                             |
+| -------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- | ----------------------------------- |
+| <img src="color-chooser/.claude-plugin/icon.png" width="16" align="texttop" alt="">&nbsp;[color-chooser](#color-chooser) | Sets the session color with a click instead of `/color`               | Terminal                            |
+| <img src="skill-band/.claude-plugin/icon.png" width="16" align="texttop" alt="">&nbsp;[skill-band](#skill-band)          | Shows which skills are loaded into the conversation                   | Terminal, Desktop app, VS Code, web |
+| <img src="usage-band/.claude-plugin/icon.png" width="16" align="texttop" alt="">&nbsp;[usage-band](#usage-band)          | Shows the 5-hour and weekly limits of a subscription, with a forecast | Terminal, Desktop app, VS Code, web |
 
 The mods' rows in the band above the prompt stack in the order the mods were installed; to move one to the bottom, uninstall it and install it again. In the terminal, `ctrl+x ctrl+a` collapses the band.
 
@@ -36,7 +36,7 @@ A row above the prompt naming the skills loaded into the conversation, so you se
 <sub>Terminal</sub>
 
 ![skill-band: the skills loaded into the conversation as colored pills above the prompt (app)](images/skill-band-app.png)<br>
-<sub>Desktop app</sub>
+<sub>Desktop app and web</sub>
 
 ![skill-band: the skills loaded into the conversation as colored pills above the prompt (VS Code)](images/skill-band-vscode.png)<br>
 <sub>VS Code extension</sub>
@@ -59,7 +59,7 @@ The color says where a skill comes from:
 
 The skills of the latest turn stand out. A plugin's prefix is left out (`anthropic-skills:docx` reads `docx`) unless two skills would then read alike. A count such as `docx ×2` means the skill was loaded twice, so its text takes up twice the room in the context.
 
-Hovering a pill in the Desktop app, or clicking a name in the terminal (`ctrl+x tab`, then Enter, without a mouse), shows the skill's full name, source and description. Note: VS Code shows no tooltip, and built-in skills come without a description.
+Hovering a pill in the Desktop app and on the web, or clicking a name in the terminal (without a mouse: `ctrl+x tab`, then Enter), shows the skill's full name, source and description. Note: VS Code shows no tooltip, and built-in skills come without a description.
 
 `/skill-band off` hides the row in every session, `/skill-band on` shows it again, and `/skill-band` alone switches it; `/config` has the same switch.
 
@@ -79,7 +79,7 @@ Band above the prompt showing the 5-hour and weekly rate limits of a Claude subs
 <sub>Terminal</sub>
 
 ![usage-band: 5-hour and weekly limit bars above the prompt (app)](images/usage-band-app.png)<br>
-<sub>Desktop app</sub>
+<sub>Desktop app and web</sub>
 
 ![usage-band: 5-hour and weekly limit bars above the prompt (VS Code)](images/usage-band-vscode.png)<br>
 <sub>VS Code extension</sub>
@@ -97,13 +97,13 @@ There are two ways for yourself, and an organization's admin can [turn mods on f
 
 ### In the Claude app
 
-No command line needed. The mods are saved to your claude.ai account and load in every Claude Code session signed in to it, on any computer; sessions signed in with an API key or a token don't get them.
+No command line needed. The mods are saved to your claude.ai account and load in every Claude Code session signed in to it, on any computer and on the web; sessions signed in with an API key or a token don't get them.
 
-In the Desktop app, under **Customize** → **Plugins**, add `tiger42/claude-mods` as a marketplace from a repository, then add the mod and start a new Claude Code session. The app lists the marketplace as `claude-mods`; to see its mods, filter **Discover** by that **Source**. Updating, turning off and removing work from the mod's page there. [Anthropic's guide](https://claude.com/docs/plugins/overview) has the steps in detail.
+On the **Plugins** page in the Desktop app or on [claude.ai](https://claude.ai) in the browser, add `tiger42/claude-mods` as a marketplace from a repository, then add the mod and start a new Claude Code session. The app lists the marketplace as `claude-mods`; the search on that page finds its mods by name, such as `usage-band`. Updating, turning off and removing work from the mod's page there. [Anthropic's guide](https://claude.com/docs/plugins/overview) has the steps in detail.
 
 ### On the command line
 
-The mods are installed on this computer only, for the terminal, the Desktop app and VS Code alike. This takes the Claude Code CLI: [install it](https://code.claude.com/docs/en/setup).
+The mods are installed on this computer only, for the terminal, the Desktop app and VS Code alike, not for cloud sessions such as those on the web. This takes the Claude Code CLI: [install it](https://code.claude.com/docs/en/setup).
 
 ```bash
 claude plugin marketplace add tiger42/claude-mods
