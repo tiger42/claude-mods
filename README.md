@@ -63,7 +63,13 @@ Hovering a pill in the Desktop app, or clicking a name in the terminal (`ctrl+x 
 
 `/skill-band off` hides the row in every session, `/skill-band on` shows it again, and `/skill-band` alone switches it; `/config` has the same switch.
 
-In a Team or Enterprise organization, Claude Code's built-in security plugin keeps some events from the mods a person installs, and says so once per session (`its skill.prompt hook was skipped`). A skill typed as `/name` then shows only once its turn is done, and one typed that runs in an agent of its own doesn't show; an admin can lift this, see [In an organization](#in-an-organization).
+> [!NOTE]
+> **In a Team or Enterprise organization**, you can install skill-band yourself, but it shows less. Claude Code's built-in security plugin keeps some events from the mods you install, and says so once per session (`its skill.prompt hook was skipped`). Then:
+>
+> - A skill you type as `/name` shows only once its turn is done, not while it runs.
+> - A skill you type as `/name` that runs in an agent of its own doesn't show at all.
+>
+> Skills that Claude loads by itself show as usual. You can't change this in your own settings. An admin can, by turning skill-band on for the organization with `appendPlugins`, see [In an organization](#in-an-organization).
 
 ### <img src="usage-band/.claude-plugin/icon.png" width="24" align="texttop" alt="">&nbsp;usage-band
 
@@ -133,7 +139,10 @@ An admin of a Team or Enterprise organization can turn mods on for every member 
 Members can't turn the mods off then, only hide skill-band and usage-band with their commands. The mods don't run yet in the first session after the settings arrive. `/reload-plugins` or a new session starts them. What the keys do:
 
 - **`autoUpdate`:** lets Claude Code update the marketplace and its mods. It is off by default for any marketplace but Anthropic's own, and without it each computer keeps the version it installed first.
-- **`appendPlugins`:** lets skill-band see every skill, as it does outside an organization. The other mods here work without it. Warning: If you also set `prependPlugins`, list `sec-default@builtin` in it, or the security plugin is off for the whole organization.
+- **`appendPlugins`:** lets skill-band see every skill, as it does outside an organization. The other mods here work without it.
+
+> [!WARNING]
+> If you also set `prependPlugins`, list `sec-default@builtin` in it, or the security plugin is off for the whole organization.
 
 To have skill-band and usage-band start hidden, add `isShownByDefault` to the same settings:
 
