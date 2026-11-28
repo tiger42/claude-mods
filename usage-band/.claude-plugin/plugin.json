@@ -1,11 +1,12 @@
 {
   "name": "usage-band",
-  "version": "0.4.3",
+  "version": "0.4.4",
   "description": "Colorful usage band above the prompt: 5-hour and weekly limits with gradient bars, reset countdown and forecast",
   "author": { "name": "tiger42", "email": "tiger42@codefoo.org" },
   "homepage": "https://github.com/tiger42/claude-mods",
   "repository": "https://github.com/tiger42/claude-mods",
   "license": "MIT",
+  "icon": "./.claude-plugin/icon.png",
   "engines": { "claude-code": ">=2.1.332" },
   "types": "./types/index.d.ts",
   "userConfig": {
